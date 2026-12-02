@@ -6,7 +6,7 @@ import { DismissibleMessage } from '../components/dismissible-message.tsx'
 import { PageHeader } from '../components/page-header.tsx'
 import { usePageLoadEffect } from '../lib/use-page-resource.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Search } from 'lucide-react'
+import { ChevronDown, RefreshCw, Search } from 'lucide-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { normalizeIdentity, sameBookIdentity } from '../../shared/book-identity.ts'
 import type { BookReadingInfo } from '../../shared/book-details.ts'
@@ -28,6 +28,7 @@ import { groupBookSourcesByDomain } from '../lib/book-source-groups.ts'
 import { formatSourceRuleDateTime } from '../lib/time-format.ts'
 import { compareSourceManagementOrder, selectOneSourcePerDomain, sourceDomainInfo } from '../../shared/source-domain.ts'
 import type { ReadingSourceSummary } from '../../shared/source-management.ts'
+import type { RefreshShelfChaptersResponse } from '../../shared/shelf-chapters.ts'
 
 export function BookSourcesPage() {
   const navigation = usePageNavigation()
@@ -49,6 +50,7 @@ export function BookSourcesPage() {
   const [retry, setRetry] = useState(0)
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const [itemSearchError, setItemSearchError] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
   const listOrderRef = useRef<{ domains: string[]; versions: Map<string, string[]> } | null>(null)
   const loadedDomains = useRef(new Set<string>())
   const targetedSourceRef = useRef<string | null>(null)
@@ -219,13 +221,49 @@ export function BookSourcesPage() {
     finally { if (!signal?.aborted) setOpening(null) }
   }
 
+  // 刷新已有书源（本书已保存的版本）的章节信息：串行请求各版本的目录，结果按 editionKey 写回列表，方便对比最新章节后再切换。
+  async function refreshSourceChapters() {
+    if (refreshing || status === 'loading' || opening?.startsWith('search-source:') === true) return
+    const signal = controllerRef.current?.signal
+    const editions = [...new Set((data?.sources ?? []).flatMap((item) => item.status === 'saved' ? [item.editionKey] : []))]
+    if (editions.length === 0) return
+    setRefreshing(true); setError(''); setNotice('')
+    // 同一书源共享 Cookie/变量，串行刷新避免租约争用。
+    const refreshed = new Map<string, string>()
+    let failed = 0
+    try {
+      for (const editionKey of editions) {
+        if (signal?.aborted) return
+        try {
+          const result = await apiFetch<RefreshShelfChaptersResponse>('/api' + prefix + '/toc/refresh?editionKey=' + encodeURIComponent(editionKey), { method: 'POST', signal: signal ?? null })
+          if (signal?.aborted) return
+          const latestChapter = result.latestChapterTitle?.trim()
+          if (latestChapter !== undefined && latestChapter.length > 0) refreshed.set(editionKey, latestChapter)
+        } catch { failed++ }
+      }
+      if (signal?.aborted) return
+      if (refreshed.size > 0) setData((current) => current === null ? current : {
+        ...current,
+        sources: current.sources.map((item) => {
+          if (item.status !== 'saved') return item
+          const latestChapter = refreshed.get(item.editionKey)
+          return latestChapter === undefined ? item : { ...item, lastChapter: latestChapter }
+        }),
+      })
+      if (failed === 0) setNotice(`已刷新 ${editions.length} 个书源的章节信息。`)
+      else setError(`刷新完成：${editions.length - failed} 个书源成功，${failed} 个失败。`)
+    } finally {
+      if (!signal?.aborted) setRefreshing(false)
+    }
+  }
+
   const fullSearchLoading = status === 'loading' && !isTargetedSearch
   const groupedResultDomains = new Set(bookSourceGroups.map((group) => group.domainKey))
   const ungroupedResults = matchingResults.filter(({ item }) => !groupedResultDomains.has(sourceDomainInfo(item.sourceId).key)).sort((left, right) => Number(Boolean(right.item.candidate.lastChapter?.trim())) - Number(Boolean(left.item.candidate.lastChapter?.trim())) || (left.item.searchDurationMs ?? Infinity) - (right.item.searchDurationMs ?? Infinity))
   const fallback = prefix + '/toc' + (book?.activeEditionKey ? '?editionKey=' + encodeURIComponent(book.activeEditionKey) : '')
   return <section className="page-stack page-narrow book-sources-page">
     {cancellationPending ? <div className="notice-with-recovery"><DismissibleMessage className="error" role="alert">搜索取消尚未完成。</DismissibleMessage><Button variant="secondary" size="sm" onClick={() => void cancel()}>重试取消</Button></div> : null}
-    <PageHeader backTo={fallback} title="切换书源" description={book?.name ?? '书籍来源'} />
+    <PageHeader backTo={fallback} title="切换书源" description={book?.name ?? '书籍来源'} actions={<Button className="page-action refresh-button" size="sm" type="button" title="刷新各书源的章节信息" disabled={refreshing || data === null || status === 'loading' || opening?.startsWith('search-source:') === true} onClick={() => void refreshSourceChapters()}><RefreshCw aria-hidden="true" /><span>{refreshing ? '刷新中…' : '刷新'}</span></Button>} />
     {error.length > 0 ? <DismissibleMessage onDismiss={() => setError('')} className="error" role="alert">{error}<Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>重试列表</Button></DismissibleMessage> : null}
     {data === null ? error.length === 0 ? <LoadingState message="正在读取可用书源…" variant="viewport" action={<PageBackButton appearance="button" fallback={fallback} />} /> : null : <>
       <form className="book-source-search" onSubmit={(event) => { event.preventDefault(); listOrderRef.current = null; targetedSourceRef.current = null; setNotice(''); void search(keyword, precision) }}>

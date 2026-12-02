@@ -13,12 +13,12 @@ const sourceId = 'https://book.example/source'
 const candidate: ApiCandidate = { sourceId, sourceFingerprint: 'fingerprint', searchDurationMs: 25, candidate: { sourceId, bookUrl: '/book', name: '目标书', author: '作者' } }
 const code = ts.transpileModule(readFileSync(new URL('../src/pages/book-sources.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
 
-type Node = { type?: unknown; props?: { children?: unknown; className?: string; message?: string; variant?: string; title?: string } }
+type Node = { type?: unknown; props?: { children?: unknown; className?: string; message?: string; variant?: string; title?: string; actions?: unknown; disabled?: boolean; onClick?: () => void } }
 function nodes(value: unknown): Node[] {
   if (Array.isArray(value)) return value.flatMap(nodes)
   if (value === null || typeof value !== 'object') return []
   const node = value as Node
-  return [node, ...nodes(node.props?.children)]
+  return [node, ...nodes(node.props?.children), ...nodes(node.props?.actions)]
 }
 function text(value: unknown): string {
   if (Array.isArray(value)) return value.map(text).join('')
@@ -27,7 +27,7 @@ function text(value: unknown): string {
 }
 function render(candidates: ApiCandidate[], status = 'done', isTargetedSearch = false, expandedGroups: Record<string, boolean> = {}) {
   let stateIndex = 0
-  const states = [50, { name: '目标书', author: '作者', activeEditionKey: 'active' }, { activeEditionKey: 'active', sources: [{ sourceId, sourceFingerprint: 'fingerprint', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', searchDurationMs: 100 }] }, '目标书', true, '', '', null, null, [{ sourceId, name: '书源', group: '测试分组', fingerprint: 'fingerprint', enabled: true, customOrder: 0, sourceRevision: 'revision', origin: 'account' }], null, 0, expandedGroups, '']
+  const states = [50, { name: '目标书', author: '作者', activeEditionKey: 'active' }, { activeEditionKey: 'active', sources: [{ sourceId, sourceFingerprint: 'fingerprint', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', searchDurationMs: 100 }] }, '目标书', true, '', '', null, null, [{ sourceId, name: '书源', group: '测试分组', fingerprint: 'fingerprint', enabled: true, customOrder: 0, sourceRevision: 'revision', origin: 'account' }], null, 0, expandedGroups, '', false]
   const jsx = (type: unknown, props: unknown) => ({ type, props })
   const module = { exports: {} as { BookSourcesPage: () => unknown } }
   runInNewContext(code, { URL, module, exports: module.exports, require: (name: string) => {
@@ -131,3 +131,67 @@ test('重试来源列表后仍可展开已加载的同域版本', async () => {
   assert.ok(text(tree).includes('备用实现'), '重试不能丢弃同域版本后仍跳过加载')
   assert.ok(requests.some((path) => path.includes('domain=')))
 })
+
+function refreshButton(tree: unknown): Node | undefined {
+  return nodes(tree).find((node) => (node.props as { title?: string } | undefined)?.title === '刷新各书源的章节信息')
+}
+
+function renderRefreshing({ status = 'done', latestChapterTitle = '新章节标题' }: { status?: string; latestChapterTitle?: string } = {}) {
+  let cursor = 0
+  const slots: unknown[] = []
+  let load: ((settle: () => void) => unknown) | undefined
+  const requests: string[] = []
+  const source = { sourceId, name: '书源', group: '测试分组', enabled: true, customOrder: 0, sourceRevision: 'r', origin: 'account' }
+  const saved = { sourceId, sourceFingerprint: 'fp', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', lastChapter: '旧章节', searchDurationMs: 100 }
+  const jsx = (type: unknown, props: unknown) => ({ type, props })
+  const module = { exports: {} as { BookSourcesPage: () => unknown } }
+  runInNewContext(code, { URL, AbortController, module, exports: module.exports, require: (name: string) => {
+    if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx }
+    if (name === 'react') return {
+      useState: (initial: unknown) => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? (next as (value: unknown) => unknown)(slots[i]) : next }] },
+      useRef: (initial: unknown) => { const i = cursor++; return slots[i] ?? (slots[i] = { current: initial }) },
+      useMemo: (fn: () => unknown) => fn(), useEffect() {},
+    }
+    if (name === 'react-router-dom') return { useParams: () => ({ bookId: 'book' }), useNavigate: () => () => {}, useLocation: () => ({ pathname: '/books/book/sources' }), Link: 'a' }
+    if (name.includes('book-identity')) return identity
+    if (name.includes('source-domain')) return domains
+    if (name.includes('book-source-groups')) return { groupBookSourcesByDomain }
+    if (name.includes('time-format')) return { formatSourceRuleDateTime }
+    if (name.includes('book-cache-context')) return { useBookCache: () => ({}) }
+    if (name.includes('use-page-resource')) return { usePageNavigation: () => null, usePageLoadEffect: (effect: typeof load) => { load = effect } }
+    if (name.includes('use-book-search')) return { useBookSearch: () => ({ failedSources: [], sourceSummaries: [source], candidates: [], searchId: '', status, message: '', isTargetedSearch: false }) }
+    if (name.includes('api.ts')) return { apiFetch: async (path: string) => {
+      requests.push(path)
+      if (path.endsWith('reading-info')) return { book: { name: '目标书', activeEditionKey: 'active' } }
+      if (path.includes('/toc/refresh')) return { chapterCount: 10, latestChapterTitle, unreadChapterCount: 0, position: null, previousChapterCount: 9, hasNewChapters: true }
+      return { sources: [saved], sourceSummaries: [source], activeEditionKey: 'active' }
+    } }
+    return {}
+  } })
+  const render = () => { cursor = 0; return module.exports.BookSourcesPage() }
+  const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); return render() }
+  return { render, settle, requests, runLoad: () => load?.(() => {}) }
+}
+
+test('标题栏右上角显示刷新按钮，搜索中禁用', async () => {
+  const idle = renderRefreshing({ status: 'done' })
+  idle.render(); idle.runLoad(); const idleTree = await idle.settle()
+  const idleButton = refreshButton(idleTree)
+  assert.ok(idleButton, '应渲染刷新按钮')
+  assert.equal(idleButton?.props?.disabled, false)
+
+  const searching = renderRefreshing({ status: 'loading' })
+  searching.render(); searching.runLoad(); const searchingTree = await searching.settle()
+  assert.equal(refreshButton(searchingTree)?.props?.disabled, true)
+})
+
+test('刷新按钮按已保存版本刷新章节并把最新章节写回列表', async () => {
+  const page = renderRefreshing({ status: 'done' })
+  page.render(); page.runLoad(); let tree = await page.settle()
+  assert.ok(text(tree).includes('旧章节'))
+  refreshButton(tree)?.props?.onClick?.()
+  tree = await page.settle()
+  assert.ok(page.requests.some((path) => path.includes('/toc/refresh?editionKey=active')), '应按 editionKey 请求刷新')
+  assert.ok(text(tree).includes('新章节标题'), '应显示刷新后的最新章节')
+})
+
