@@ -479,7 +479,12 @@ async function getOrLoadContent(repository: ReaderRepository, userId: string, bo
         maxPages: 200,
         maxOutputBytes: 4 * 1024 * 1024,
       }))
-      if (result.value === null) throw new ReaderRuntimeError('source-failed', diagnosticsMessage(result.status, '正文读取失败'))
+      if (result.value === null) {
+        const diagnostic = result.diagnostics.at(-1)?.message.trim()
+        const summary = diagnosticsMessage(result.status, '正文读取失败')
+        const message = diagnostic ? `${summary}：${sourceStateFailureReason(diagnostic)}` : summary
+        throw new ReaderRuntimeError('source-failed', message)
+      }
       // 诊断可能包含书源脚本或请求信息，使用已有脱敏逻辑后再缓存和展示。
       const truncationReasons = result.value.truncated === true
         ? [...new Set(result.diagnostics.map((item) => `${item.field === 'replaceRegex' || item.field === 'replacements' ? '正文清理规则执行失败：' : ''}${sourceStateFailureReason(item.message)}`))].slice(0, 5)
