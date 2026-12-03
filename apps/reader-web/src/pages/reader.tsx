@@ -598,7 +598,19 @@ export function ReaderPage() {
     } catch (reason) { if (!controller.signal.aborted && requestId === requestIdRef.current) setRefreshError(reason instanceof Error ? reason.message : '刷新失败') }
     finally { if (requestId === requestIdRef.current) setRefreshing(false) }
   }
-  if (error.length > 0) return <section className="reader-error loading-state loading-state-viewport"><p className="error" role="alert">{error}</p><div className="loading-state-action"><PageBackButton appearance="button" /><Button variant="secondary" size="sm" type="button" onClick={() => setRetryNonce((value) => value + 1)}>重试</Button></div></section>
+  if (error.length > 0) {
+    const bookPath = `/books/${encodeURIComponent(bookId)}`
+    const returnState = readerReturnState(location)
+    return <section className="reader-error loading-state loading-state-viewport">
+      <p className="error" role="alert">{error}</p>
+      <div className="loading-state-action">
+        <PageBackButton appearance="button" />
+        <Button variant="secondary" size="sm" type="button" onClick={() => setRetryNonce((value) => value + 1)}>重试</Button>
+        <Link className="button secondary small" to={`${bookPath}/toc?editionKey=${encodeURIComponent(editionKey)}`} state={returnState}>查看目录</Link>
+        <Link className="button secondary small" to={`${bookPath}/sources`} state={returnState}>切换书源</Link>
+      </div>
+    </section>
+  }
   if (content === null) return <LoadingState message="正在读取正文…" variant="viewport" action={<PageBackButton appearance="button" />} />
   const dark = resolvedTheme === 'dark'
   const paged = settings.readingMode === 'paged'

@@ -21,6 +21,7 @@
 | --- | --- |
 | 使用终端阅读器 | [CLI README](../apps/reader-cli/README.md) → [CLI 文档](../apps/reader-cli/docs/README.md) |
 | 使用 Web 阅读器 | [Web README](../apps/reader-web/README.md) → [开发与部署](../apps/reader-web/docs/development-and-deployment.md) |
+| 正文读取失败后查看目录或切换书源 | [目录与阅读](../apps/reader-web/docs/interaction.md#目录与阅读) |
 | 集成共享运行时 | [source-core 文档](../packages/source-core/README.md) → [source-node 文档](../packages/source-node/README.md) → [安全与部署](../packages/source-node/docs/security-and-deployment.md) |
 | 理解整体边界 | [架构](architecture/README.md) → [Android 规则来源](upstream/android/rules/README.md) → [兼容政策](contracts/compatibility-policy.md) |
 | 实现或修改书源 package | [Android 规则来源](upstream/android/rules/README.md) → [处理流程](upstream/android/flows/README.md) → 对应 package 文档 → [兼容性与验证](compatibility/README.md) |
