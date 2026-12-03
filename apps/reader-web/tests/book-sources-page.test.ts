@@ -133,10 +133,10 @@ test('重试来源列表后仍可展开已加载的同域版本', async () => {
 })
 
 function refreshButton(tree: unknown): Node | undefined {
-  return nodes(tree).find((node) => (node.props as { title?: string } | undefined)?.title === '刷新各书源的章节信息')
+  return nodes(tree).find((node) => (node.props as { title?: string } | undefined)?.title === '刷新已保存书源的最新章节')
 }
 
-function renderRefreshing({ status = 'done', latestChapterTitle = '新章节标题' }: { status?: string; latestChapterTitle?: string } = {}) {
+function renderRefreshing({ status = 'done', refreshPending }: { status?: string; refreshPending?: Promise<void> } = {}) {
   let cursor = 0
   const slots: unknown[] = []
   let load: ((settle: () => void) => unknown) | undefined
@@ -163,7 +163,10 @@ function renderRefreshing({ status = 'done', latestChapterTitle = '新章节标�
     if (name.includes('api.ts')) return { apiFetch: async (path: string) => {
       requests.push(path)
       if (path.endsWith('reading-info')) return { book: { name: '目标书', activeEditionKey: 'active' } }
-      if (path.includes('/toc/refresh')) return { chapterCount: 10, latestChapterTitle, unreadChapterCount: 0, position: null, previousChapterCount: 9, hasNewChapters: true }
+      if (path.includes('/toc/refresh')) {
+        await refreshPending
+        return { chapterCount: 10, latestChapterTitle: '新章节标题', unreadChapterCount: 0, position: null, previousChapterCount: 9, hasNewChapters: true }
+      }
       return { sources: [saved], sourceSummaries: [source], activeEditionKey: 'active' }
     } }
     return {}
@@ -185,12 +188,20 @@ test('标题栏右上角显示刷新按钮，搜索中禁用', async () => {
   assert.equal(refreshButton(searchingTree)?.props?.disabled, true)
 })
 
-test('刷新按钮按已保存版本刷新章节并把最新章节写回列表', async () => {
-  const page = renderRefreshing({ status: 'done' })
+test('刷新已保存版本时显示该版本的加载状态，完成后更新最新章节', async () => {
+  let finishRefresh!: () => void
+  const refreshPending = new Promise<void>((resolve) => { finishRefresh = resolve })
+  const page = renderRefreshing({ refreshPending })
   page.render(); page.runLoad(); let tree = await page.settle()
   assert.ok(text(tree).includes('旧章节'))
   refreshButton(tree)?.props?.onClick?.()
+  const loadingIndicators = (value: unknown) => nodes(value).filter((node) => typeof node.type === 'function' && node.type.name === 'SourceChapterLoading')
+  const pendingTree = page.render()
+  assert.equal(loadingIndicators(pendingTree).length, 1, '正在请求的版本应显示加载图标')
+  assert.ok(text(pendingTree).includes('旧章节'), '刷新期间应保留最新章节文字')
+  finishRefresh()
   tree = await page.settle()
+  assert.equal(loadingIndicators(tree).length, 0, '请求完成后应移除加载状态')
   assert.ok(page.requests.some((path) => path.includes('/toc/refresh?editionKey=active')), '应按 editionKey 请求刷新')
   assert.ok(text(tree).includes('新章节标题'), '应显示刷新后的最新章节')
 })

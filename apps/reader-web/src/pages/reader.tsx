@@ -601,6 +601,8 @@ export function ReaderPage() {
   if (error.length > 0) {
     const bookPath = `/books/${encodeURIComponent(bookId)}`
     const returnState = readerReturnState(location)
+    const chapter = cache.get(bookId, editionKey)?.toc.chapters.find((item) => item.chapterId === chapterId)
+    const originalUrl = browserUrl(chapter?.chapterUrl) ?? browserUrl(content?.chapter.chapterUrl)
     return <section className="reader-error loading-state loading-state-viewport">
       <p className="error" role="alert">{error}</p>
       <div className="loading-state-action">
@@ -608,6 +610,9 @@ export function ReaderPage() {
         <Button variant="secondary" size="sm" type="button" onClick={() => setRetryNonce((value) => value + 1)}>重试</Button>
         <Link className="button secondary small" to={`${bookPath}/toc?editionKey=${encodeURIComponent(editionKey)}`} state={returnState}>查看目录</Link>
         <Link className="button secondary small" to={`${bookPath}/sources`} state={returnState}>切换书源</Link>
+        {originalUrl === undefined
+          ? <Button variant="secondary" size="sm" type="button" disabled title="没有可用的原网页地址">查看原网页</Button>
+          : <a className="button secondary small" href={originalUrl} target="_blank" rel="noopener noreferrer">查看原网页</a>}
       </div>
     </section>
   }

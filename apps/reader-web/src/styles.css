@@ -404,6 +404,7 @@ a:is(.button, .brand, .nav-link, .bottom-nav-link, .back-link, .reader-exit, .re
 .book-source-domain-duration { flex: 0 0 auto; white-space: nowrap; }
 .book-source-group { margin-left: 8px; font-weight: 400; }
 .book-source-version-chapter { margin: 3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-source-domain-title .book-refresh-spinner, .book-source-version-title .book-refresh-spinner { display: inline-block; margin-left: 4px; vertical-align: middle; }
 .book-source-domain-versions { display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px; }
 .book-source-version { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 .book-source-version-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
