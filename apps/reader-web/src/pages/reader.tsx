@@ -598,25 +598,12 @@ export function ReaderPage() {
     } catch (reason) { if (!controller.signal.aborted && requestId === requestIdRef.current) setRefreshError(reason instanceof Error ? reason.message : '刷新失败') }
     finally { if (requestId === requestIdRef.current) setRefreshing(false) }
   }
-  if (error.length > 0) {
-    const bookPath = `/books/${encodeURIComponent(bookId)}`
-    const returnState = readerReturnState(location)
-    const chapter = cache.get(bookId, editionKey)?.toc.chapters.find((item) => item.chapterId === chapterId)
-    const originalUrl = browserUrl(chapter?.chapterUrl) ?? browserUrl(content?.chapter.chapterUrl)
-    return <section className="reader-error loading-state loading-state-viewport">
-      <p className="error" role="alert">{error}</p>
-      <div className="loading-state-action">
-        <PageBackButton appearance="button" />
-        <Button variant="secondary" size="sm" type="button" onClick={() => setRetryNonce((value) => value + 1)}>重试</Button>
-        <Link className="button secondary small" to={`${bookPath}/toc?editionKey=${encodeURIComponent(editionKey)}`} state={returnState}>查看目录</Link>
-        <Link className="button secondary small" to={`${bookPath}/sources`} state={returnState}>切换书源</Link>
-        {originalUrl === undefined
-          ? <Button variant="secondary" size="sm" type="button" disabled title="没有可用的原网页地址">查看原网页</Button>
-          : <a className="button secondary small" href={originalUrl} target="_blank" rel="noopener noreferrer">查看原网页</a>}
-      </div>
-    </section>
-  }
-  if (content === null) return <LoadingState message="正在读取正文…" variant="viewport" action={<PageBackButton appearance="button" />} />
+  const bodyFailed = error.length > 0
+  if (content === null && !bodyFailed) return <LoadingState message="正在读取正文…" variant="viewport" action={<PageBackButton appearance="button" />} />
+  const showControls = controlsVisible || bodyFailed
+  const chapter = siblings[currentIndex]
+  const chapterTitle = content?.chapter.title ?? chapter?.title ?? '正文'
+  const retryContent = () => setRetryNonce((value) => value + 1)
   const dark = resolvedTheme === 'dark'
   const paged = settings.readingMode === 'paged'
   const pageCounter = pageLayout.pageCount > 0 ? pageLabel(pageIndex, pageLayout.pageCount) : '排版中…'
@@ -634,8 +621,8 @@ export function ReaderPage() {
     setThemeRetry(null)
     try { await updateSettings({ theme: target }) } catch { setThemeRetry(target) }
   }
-  const address = browserUrl(content.chapter.chapterUrl)
-  return <section className={`reader-page${paged ? ' reader-page-paged' : ''}`} onKeyDown={(event) => {
+  const address = browserUrl(content?.chapter.chapterUrl) ?? browserUrl(chapter?.chapterUrl)
+  return <section className={`reader-page${paged && !bodyFailed ? ' reader-page-paged' : ''}`} onKeyDown={(event) => {
     if (event.key === 'Escape') {
       if (marks.selection && !marks.editing) { event.preventDefault(); marks.close(); window.getSelection()?.removeAllRanges() }
       else if (pageGuideVisible) { event.preventDefault(); closePageGuide() }
@@ -643,17 +630,18 @@ export function ReaderPage() {
     }
   }}>
     {boundaryNotice ? <FloatingMessage className="reader-floating-message" tone="info" message={boundaryNotice.text} onDismiss={() => setBoundaryNotice(null)} /> : contentWarning.length > 0 ? <FloatingMessage className="reader-floating-message" message={contentWarning} onDismiss={() => setContentWarning('')} /> : null}
-    <div className="reader-status reader-status-top" aria-label="当前阅读书籍与章节"><span title={bookName}>{bookName}</span><span title={content.chapter.title ?? ''}>{content.chapter.title ?? '正文'}</span></div>
-    <div className="reader-status reader-status-bottom" aria-label="阅读进度"><span>{chapterProgress}</span><span>{paged ? `${pageCounter}${pageLayout.pageCount > 0 ? '页' : ''} ` : ''}{wordCountLabel}</span></div>
-    <header className="reader-topbar" data-visible={controlsVisible} inert={!controlsVisible}><PageBackButton className="reader-back" /><div className="reader-title"><strong title={content.chapter.title ?? ''}>{content.chapter.title ?? '正文'}</strong></div><div className="reader-tools"><MoreMenu label="更多阅读操作">
+    <div className="reader-status reader-status-top" aria-label="当前阅读书籍与章节"><span title={bookName}>{bookName}</span><span title={chapterTitle}>{chapterTitle}</span></div>
+    <div className="reader-status reader-status-bottom" aria-label="阅读进度"><span>{chapterProgress}</span><span>{bodyFailed ? '—' : <>{paged ? `${pageCounter}${pageLayout.pageCount > 0 ? '页' : ''} ` : ''}{wordCountLabel}</>}</span></div>
+    <header className="reader-topbar" data-visible={showControls} inert={!showControls}><PageBackButton className="reader-back" /><div className="reader-title"><strong title={chapterTitle}>{chapterTitle}</strong></div><div className="reader-tools"><MoreMenu label="更多阅读操作">
       <Link className="more-menu-item" to={'/books/' + encodeURIComponent(bookId) + '/details?editionKey=' + encodeURIComponent(editionKey)} state={readerReturnState(location)}><Info aria-hidden="true" />书籍详情</Link>
       {paged ? <button className="more-menu-item" type="button" onClick={openPageGuide}><CircleHelp aria-hidden="true" />翻页区域</button> : null}
       {address === undefined ? <span className="more-menu-note muted small">没有可用的原文地址</span> : <a className="more-menu-item" href={address} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden="true" />查看原文</a>}
-      <button className="more-menu-item" type="button" disabled={refreshing} onClick={() => void refreshChapter()}><RefreshCw aria-hidden="true" />{refreshing ? '刷新中…' : '刷新内容'}</button>
+      <button className="more-menu-item" type="button" disabled={refreshing} onClick={() => { if (bodyFailed) retryContent(); else void refreshChapter() }}><RefreshCw aria-hidden="true" />{refreshing ? '刷新中…' : '刷新内容'}</button>
     </MoreMenu></div></header>
     {refreshing ? <div className="reader-refresh-status"><LoadingState message="正在刷新正文…" variant="inline" /></div> : null}
-    <article className={`reader-content${paged ? ' reader-content-paged' : ''}`} ref={articleRef} tabIndex={0} aria-label={paged ? `正文，左侧上一页，中栏上段${settings.pageTapZones.centerTopAction === 'previous' ? '上一页' : '下一页'}，中段显示或隐藏操作栏，下段${settings.pageTapZones.centerBottomAction === 'previous' ? '上一页' : '下一页'}，右侧下一页` : '正文，按回车显示或隐藏阅读操作'} style={readerStyle}
+    <article className={`reader-content${bodyFailed ? ' reader-content-failed' : paged ? ' reader-content-paged' : ''}`} ref={articleRef} tabIndex={0} aria-label={bodyFailed ? '正文' : paged ? `正文，左侧上一页，中栏上段${settings.pageTapZones.centerTopAction === 'previous' ? '上一页' : '下一页'}，中段显示或隐藏操作栏，下段${settings.pageTapZones.centerBottomAction === 'previous' ? '上一页' : '下一页'}，右侧下一页` : '正文，按回车显示或隐藏阅读操作'} style={readerStyle}
       onPointerDown={(event) => {
+        if (bodyFailed) return
         if (marks.selection && !marks.editing) {
           const rect = marks.selection.rect
           selectionHandleDragRef.current = event.pointerType === 'touch' && event.clientX >= rect.left - 36 && event.clientX <= rect.right + 36 && event.clientY >= rect.top - 36 && event.clientY <= rect.bottom + 36
@@ -696,6 +684,7 @@ export function ReaderPage() {
       onPointerCancel={() => { selectionHandleDragRef.current = false; if (paged) cancelGesture(); else pointerStartRef.current = null }}
       onLostPointerCapture={() => { if (gestureRef.current !== null) cancelGesture() }}
       onClick={(event) => {
+        if (bodyFailed) return
         if (event.target instanceof Element && marks.openMark(event.target)) { event.preventDefault(); event.stopPropagation(); return }
         if (paged && event.target instanceof Element && event.target.closest('a, button, input, select, textarea, [contenteditable]:not([contenteditable="false"])') !== null) return
         if (paged && event.detail !== 0 && blockedClickRef.current) return
@@ -716,6 +705,7 @@ export function ReaderPage() {
         } else setControlsVisible((value) => !value)
       }}
       onKeyDown={(event) => {
+        if (bodyFailed) return
         if (marks.selection && !marks.editing && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) { event.preventDefault(); return }
         if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest('[data-mark-id]')) { event.preventDefault(); marks.openMark(event.target); return }
         if (event.target !== event.currentTarget) return
@@ -727,7 +717,15 @@ export function ReaderPage() {
           setControlsVisible((value) => !value)
         }
       }}>
-      <ReaderBody document={readingContent} marks={marks.resolved} />
+      {bodyFailed ? <div className="loading-state reader-body-error">
+        <p className="error" role="alert">{error}</p>
+        <div className="loading-state-action">
+          <Button variant="secondary" size="sm" type="button" onClick={retryContent}>重试</Button>
+          {address === undefined
+            ? <Button variant="secondary" size="sm" type="button" disabled title="没有可用的原网页地址">查看原网页</Button>
+            : <a className="button secondary small" href={address} target="_blank" rel="noopener noreferrer">查看原网页</a>}
+        </div>
+      </div> : <ReaderBody document={readingContent} marks={marks.resolved} />}
     </article>
     <AnimatedDialog open={paged && pageGuideVisible} id="reader-page-guide" className="reader-page-guide" aria-labelledby="reader-page-guide-title" onCancel={(event) => { event.preventDefault(); closePageGuide() }}>
       <div className="reader-page-guide-shell">
@@ -758,10 +756,10 @@ export function ReaderPage() {
     {paged && paginationError.length > 0 ? <div className="reader-pagination-error" role="alert"><DismissibleMessage onDismiss={() => setPaginationError('')} className="error">{paginationError}</DismissibleMessage><div className="actions"><Button variant="secondary" size="sm" type="button" onClick={() => { setPaginationError(''); setPageLayout({ pageWidth: 0, pageCount: 0 }); setPageIndex(0) }}>重试分页</Button><Button variant="secondary" size="sm" type="button" onClick={() => void switchToScroll()}>切换滚动阅读</Button></div></div> : null}
     {refreshError.length > 0 ? <DismissibleMessage onDismiss={() => setRefreshError('')} className="error reader-position-error" role="alert">{refreshError}<button className="text-button" disabled={refreshing} onClick={() => void refreshChapter()}>重试刷新</button></DismissibleMessage> : null}
     {positionError.length > 0 ? <DismissibleMessage onDismiss={() => setPositionError('')} className="error reader-position-error" role="alert">{positionError}<button className="text-button" type="button" onClick={() => void navigation?.positions.retry(bookId, editionKey).then((result) => { if (result !== undefined) { setPosition(result); setPositionError('') } }, (reason: unknown) => setPositionError(reason instanceof Error ? reason.message : '阅读位置保存失败'))}>重试</button></DismissibleMessage> : null}
-    {controlsVisible ? <div className="reader-controls-backdrop" aria-hidden="true" onClick={() => setControlsVisible(false)} onWheel={(event) => event.preventDefault()} onTouchMove={(event) => event.preventDefault()} /> : null}
-    <div className="reader-bottom-bar" data-visible={controlsVisible} inert={!controlsVisible}>
+    {controlsVisible && !bodyFailed ? <div className="reader-controls-backdrop" aria-hidden="true" onClick={() => setControlsVisible(false)} onWheel={(event) => event.preventDefault()} onTouchMove={(event) => event.preventDefault()} /> : null}
+    <div className="reader-bottom-bar" data-visible={showControls} inert={!showControls}>
       <div className="reader-exit-row"><PageBackButton className="reader-exit" label="退出阅读" /><button className="reader-theme-toggle" type="button" aria-label={dark ? '切换日间模式' : '切换夜间模式'} title={dark ? '切换日间模式' : '切换夜间模式'} disabled={settingsSaving} onClick={() => void toggleTheme()}>{dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}</button></div>
-      <nav className="reader-chapter-nav" aria-label="章节导航"><button className="reader-nav-button" type="button" disabled={previous === undefined} onClick={() => { if (previous !== undefined) navigate(chapterLink(bookId, previous, editionKey), { replace: true, state: location.state }) }}>上一章</button><span className="reader-word-count" aria-label={paged ? `分页进度 ${pageCounter}，${wordCountLabel}` : '章节字数'}>{paged ? <><span>{pageCounter}</span><span className="reader-word-count-separator" aria-hidden="true">·</span><span>{wordCountLabel}</span></> : wordCountLabel}</span><button className="reader-nav-button" type="button" disabled={next === undefined} onClick={() => { if (next !== undefined) navigate(chapterLink(bookId, next, editionKey), { replace: true, state: location.state }) }}>下一章</button></nav>
+      <nav className="reader-chapter-nav" aria-label="章节导航"><button className="reader-nav-button" type="button" disabled={previous === undefined} onClick={() => { if (previous !== undefined) navigate(chapterLink(bookId, previous, editionKey), { replace: true, state: location.state }) }}>上一章</button><span className="reader-word-count" aria-label={bodyFailed ? '章内进度暂不可用' : paged ? `分页进度 ${pageCounter}，${wordCountLabel}` : '章节字数'}>{bodyFailed ? '—' : paged ? <><span>{pageCounter}</span><span className="reader-word-count-separator" aria-hidden="true">·</span><span>{wordCountLabel}</span></> : wordCountLabel}</span><button className="reader-nav-button" type="button" disabled={next === undefined} onClick={() => { if (next !== undefined) navigate(chapterLink(bookId, next, editionKey), { replace: true, state: location.state }) }}>下一章</button></nav>
       <nav className="reader-shortcuts" aria-label="阅读快捷操作">
         <button type="button" className="reader-shortcut" aria-label="目录" onClick={() => setPanel('toc')}><ReaderIcon name="toc" /><span>目录</span></button>
         <button type="button" className="reader-shortcut" aria-label="书签和笔记" onClick={() => setPanel('marks')}><Bookmark aria-hidden="true" /><span>书签</span></button>
@@ -770,12 +768,12 @@ export function ReaderPage() {
       </nav>
       {settingsError === undefined ? null : <div className="notice-with-recovery"><DismissibleMessage className="error reader-settings-error" role="alert">{settingsError}</DismissibleMessage>{themeRetry === null ? null : <button className="text-button" type="button" disabled={settingsSaving} onClick={() => void toggleTheme(themeRetry)}>重试</button>}</div>}
     </div>
-    {controlsVisible && panel === null && !pageGuideVisible && !marks.selection && !marks.editing ? <button className="reader-bookmark-float" type="button" aria-label={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} title={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} aria-pressed={Boolean(marks.currentBookmark)} disabled={marks.busy} onClick={() => void marks.toggleBookmark()}><Bookmark aria-hidden="true" fill={marks.currentBookmark ? 'currentColor' : 'none'} /></button> : null}
+    {showControls && panel === null && !pageGuideVisible && !marks.selection && !marks.editing ? <button className="reader-bookmark-float" type="button" aria-label={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} title={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} aria-pressed={Boolean(marks.currentBookmark)} disabled={bodyFailed || marks.busy} onClick={() => void marks.toggleBookmark()}><Bookmark aria-hidden="true" fill={marks.currentBookmark ? 'currentColor' : 'none'} /></button> : null}
     {marks.error ? <FloatingMessage className="reader-floating-message" message={marks.error} actionLabel="重新加载" onAction={marks.retry} onDismiss={() => marks.setError('')} /> : null}
     {marks.selection && !marks.editing ? <ReaderSelectionToolbar rect={marks.selection.rect} mark={marks.selection.mark} busy={marks.busy} onColor={(color) => void marks.save(color, marks.selection?.mark?.note ?? null)} onThought={marks.startThought} onDelete={() => void marks.remove()} onClose={marks.close} /> : null}
     <DialogPresence>{marks.editing && marks.selection ? <ReadingMarkEditor initialNote={marks.selection.mark?.note ?? ''} onClose={marks.stopThought} onSave={(note) => marks.save(marks.selection?.mark?.color ?? 'orange', note, true)} /> : null}</DialogPresence>
-    {previewActive && !controlsVisible && !marks.selection && !marks.editing ? <div className="reader-progress-choice"><button type="button" onClick={returnToReadingProgress}>返回阅读进度</button><span className="reader-progress-separator" aria-hidden="true" /><button type="button" aria-label="接受当前位置为最新阅读进度" title="将当前位置设为最新阅读进度" onClick={() => void acceptPreviewPosition()}><X aria-hidden="true" /></button></div> : null}
-    <Sheet className="reader-marks-sheet" open={panel === 'marks'} onOpenChange={(open) => setPanel(open ? 'marks' : null)} title="书签与笔记"><div className="notes-status-tabs" role="tablist" aria-label="书签与笔记"><button type="button" role="tab" aria-selected={markTab === 'bookmarks'} onClick={() => setMarkTab('bookmarks')}>书签</button><button type="button" role="tab" aria-selected={markTab === 'annotations'} onClick={() => setMarkTab('annotations')}>笔记</button></div>{panel === 'marks' ? <ReadingMarksList key={markTab} kind={markTab} bookId={bookId} readerSheet currentProgressTitle={position?.title ?? content.chapter.title ?? '正文'} onCurrentProgress={openCurrentProgress} currentEditionKey={editionKey} onNavigate={navigateToMark} /> : null}</Sheet>
+    {previewActive && !showControls && !marks.selection && !marks.editing ? <div className="reader-progress-choice"><button type="button" onClick={returnToReadingProgress}>返回阅读进度</button><span className="reader-progress-separator" aria-hidden="true" /><button type="button" aria-label="接受当前位置为最新阅读进度" title="将当前位置设为最新阅读进度" onClick={() => void acceptPreviewPosition()}><X aria-hidden="true" /></button></div> : null}
+    <Sheet className="reader-marks-sheet" open={panel === 'marks'} onOpenChange={(open) => setPanel(open ? 'marks' : null)} title="书签与笔记"><div className="notes-status-tabs" role="tablist" aria-label="书签与笔记"><button type="button" role="tab" aria-selected={markTab === 'bookmarks'} onClick={() => setMarkTab('bookmarks')}>书签</button><button type="button" role="tab" aria-selected={markTab === 'annotations'} onClick={() => setMarkTab('annotations')}>笔记</button></div>{panel === 'marks' ? <ReadingMarksList key={markTab} kind={markTab} bookId={bookId} readerSheet currentProgressTitle={position?.title ?? chapterTitle} onCurrentProgress={openCurrentProgress} currentEditionKey={editionKey} onNavigate={navigateToMark} /> : null}</Sheet>
     <Sheet open={panel === 'toc'} onOpenChange={(open) => setPanel(open ? 'toc' : null)} title="章节目录"><ReaderTocPanel open={panel === 'toc'} bookId={bookId} editionKey={editionKey} chapters={siblings} currentChapterId={chapterId} onNavigate={() => setPanel(null)} /></Sheet>
     <Sheet open={panel === 'settings'} onOpenChange={(open) => setPanel(open ? 'settings' : null)} title="阅读设置"><ReaderSettingsPanel open={panel === 'settings'} /></Sheet>
   </section>
