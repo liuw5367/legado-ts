@@ -1187,13 +1187,22 @@ dialog .button:not(.secondary) { min-width: calc(4em + 20px); }
 .failed-source-item > .button { flex-shrink: 0; }
 .failed-source-error { padding: 0 16px 14px; }
 
-.reader-speech-toggle.reader-theme-toggle { grid-column: 1; grid-row: 1; justify-self: start; }
-.reader-speech-toggle[data-playing="true"] { color: var(--primary); border-color: var(--primary); }
+.reader-speech-control { grid-column: 1; grid-row: 1; justify-self: start; display: flex; height: 44px; border-radius: 999px; background: var(--card); box-shadow: inset 0 0 0 1px var(--border), 0 2px 8px rgb(0 0 0 / 10%); }
+.reader-speech-toggle, .reader-speech-stop { position: relative; display: grid; width: 44px; height: 44px; place-items: center; border-radius: 50%; color: var(--foreground); }
+.reader-speech-toggle svg, .reader-speech-stop svg { position: relative; width: 20px; height: 20px; }
+.reader-speech-stop svg { width: 16px; height: 16px; }
+.reader-speech-toggle[data-progress-ring="true"] { color: var(--primary-foreground); }
+.reader-speech-toggle[data-progress-ring="true"]::before { position: absolute; inset: 0; border-radius: inherit; background: conic-gradient(var(--primary) var(--speech-progress), var(--border) 0); content: ''; }
+.reader-speech-toggle[data-progress-ring="true"]::after { position: absolute; inset: 3px; border: 1px solid var(--card); border-radius: inherit; background: var(--primary); content: ''; }
+.reader-speech-toggle svg { z-index: 1; }
 .reader-speech-dialog { position: fixed; inset: 0; width: min(calc(100% - 32px - var(--safe-left) - var(--safe-right)), 420px); max-width: none; max-height: calc(100dvh - 32px - var(--safe-top) - var(--safe-bottom)); margin: auto; padding: 0; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--background); color: var(--foreground); }
 .reader-speech-dialog::backdrop { background: rgb(24 21 17 / 52%); }
 .reader-speech-fields { padding: 0 20px 14px; }
 .reader-speech-rate, .reader-speech-voice { display: grid; gap: 6px; font-size: 13px; font-weight: 650; }
-.reader-speech-rate > span { display: flex; justify-content: space-between; }
+.reader-speech-rate > span, .reader-speech-progress > div { display: flex; justify-content: space-between; gap: 6px; }
+.reader-speech-progress { display: grid; gap: 5px; margin-bottom: 14px; font-size: 13px; font-weight: 650; }
+.reader-speech-progress .reader-speech-value { text-align: right; }
+.reader-speech-progress progress { display: block; width: 100%; height: 7px; accent-color: var(--primary); }
 .reader-speech-value, .reader-speech-ticks { font-variant-numeric: tabular-nums; }
 .reader-speech-rate input { width: 100%; height: 28px; margin: 0; accent-color: var(--primary); }
 .reader-speech-ticks { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0 -12px; color: var(--muted); font-size: 11px; text-align: center; }

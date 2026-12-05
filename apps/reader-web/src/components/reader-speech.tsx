@@ -1,5 +1,6 @@
 import { Volume2, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { chapterCharacterCount } from '../lib/reader-interactions.ts'
 import { readerSpeechChunks } from '../lib/reader-speech.ts'
 import type { ReaderAnchor } from '../lib/reader-pagination.ts'
 import { AnimatedDialog } from './ui/animated-dialog.tsx'
@@ -22,6 +23,7 @@ function readSettings(): typeof defaultSettings {
 type Playback = {
   chunks: string[]
   index: number
+  finishedCharacters: number
   paused: boolean
   utterance?: SpeechSynthesisUtterance | undefined
   timer?: number
@@ -38,6 +40,8 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
   const [status, setStatus] = useState<'idle' | 'starting' | 'speaking' | 'paused' | 'done' | 'error'>('idle')
   const [error, setError] = useState('')
+  const [progress, setProgress] = useState({ read: 0, total: 0 })
+  const toggleRef = useRef<HTMLButtonElement>(null)
   const session = useRef<Playback | null>(null)
   const synth = typeof SpeechSynthesisUtterance === 'undefined' ? undefined : window.speechSynthesis
 
@@ -51,6 +55,7 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
 
   useLayoutEffect(() => {
     setOpen(false)
+    setProgress({ read: 0, total: 0 })
     setStatus('idle')
     setError('')
     return () => {
@@ -125,10 +130,19 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
       setStatus('speaking')
       armTimeout(current, utterance, 90_000)
     }
+    // 部分语音只上报片段结束。词边界可用时细化进度，重试期间保留已显示的进度。
+    utterance.onboundary = (event) => {
+      if (!isCurrent() || current.paused) return
+      const read = current.finishedCharacters + chapterCharacterCount(text.slice(0, event.charIndex))
+      setProgress((previous) => read > previous.read ? { ...previous, read } : previous)
+    }
     utterance.onend = () => {
       if (!isCurrent()) return
       window.clearTimeout(current.timer)
       current.utterance = undefined
+      current.finishedCharacters += chapterCharacterCount(text)
+      const read = current.finishedCharacters
+      setProgress((previous) => ({ ...previous, read }))
       current.index++
       speak(current)
     }
@@ -152,7 +166,8 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
       setStatus('error')
       return
     }
-    const current = { chunks, index: 0, paused: false }
+    const current = { chunks, index: 0, finishedCharacters: 0, paused: false }
+    setProgress({ read: 0, total: chunks.reduce((total, chunk) => total + chapterCharacterCount(chunk), 0) })
     session.current = current
     setError('')
     setStatus('starting')
@@ -164,6 +179,7 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
     session.current = null
     window.clearTimeout(current?.timer)
     if (current?.utterance) synth?.cancel()
+    setProgress({ read: 0, total: 0 })
     setError('')
     setStatus('idle')
   }
@@ -195,15 +211,26 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
   }
 
   const active = status === 'starting' || status === 'speaking' || status === 'paused'
-  const label = status === 'paused' ? '朗读已暂停' : active ? '正在朗读' : '朗读'
+  const done = status === 'done'
+  const label = done ? '本章已读完' : status === 'paused' ? '朗读已暂停' : active ? '正在朗读' : '朗读'
+  const ratio = progress.total ? progress.read / progress.total : 0
+  const percent = done ? 100 : Math.min(99, Math.floor(ratio * 100))
+  const progressText = `${progress.read.toLocaleString('zh-CN')} / ${progress.total.toLocaleString('zh-CN')} 字 · ${percent}%`
   const blocked = unavailable || (!synth ? '当前浏览器不支持语音朗读。' : '')
   const voiceMissing = settings.voiceURI && !voices.some((voice) => voice.voiceURI === settings.voiceURI)
   const voiceReady = Boolean(selectVoice(voices, settings.voiceURI))
   const rateText = `${settings.rate.toFixed(2)}×`
   return <>
-    <button className="reader-speech-toggle reader-theme-toggle" type="button" aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={open} data-playing={active} onClick={() => setOpen(true)}>
-      <Volume2 aria-hidden="true" />
-    </button>
+    <div className="reader-speech-control">
+      <button ref={toggleRef} className="reader-speech-toggle" type="button" aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={open}
+        data-playing={active} data-progress-ring={active || done} style={{ '--speech-progress': `${done ? 100 : Math.min(99.9, ratio * 100)}%` } as CSSProperties} onClick={() => setOpen(true)}>
+        <Volume2 aria-hidden="true" />
+      </button>
+      {active ? <button className="reader-speech-stop" type="button" aria-label="结束朗读" title="结束朗读" onClick={() => {
+        stop()
+        toggleRef.current?.focus({ preventScroll: true })
+      }}><X aria-hidden="true" /></button> : null}
+    </div>
     <AnimatedDialog open={open} id="reader-speech-dialog" className="reader-speech-dialog" aria-labelledby="reader-speech-title"
       onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation() }}
       onCancel={(event) => { event.preventDefault(); setOpen(false) }}>
@@ -212,6 +239,10 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
         <button className="reader-page-guide-close" type="button" aria-label="关闭朗读弹窗" onClick={() => setOpen(false)}><X size={18} aria-hidden="true" /></button>
       </header>
       <div className="reader-speech-fields">
+        {progress.total > 0 ? <div className="reader-speech-progress">
+          <div><span id="reader-speech-progress-label">朗读进度</span><span className="reader-speech-value">{progressText}</span></div>
+          <progress aria-labelledby="reader-speech-progress-label" aria-valuetext={progressText} max={progress.total} value={progress.read} />
+        </div> : null}
         <label className="reader-speech-rate">
           <span>语速 <span className="reader-speech-value">{rateText}</span></span>
           <input type="range" min={0.75} max={2} step={0.05} value={settings.rate} aria-label="语速" aria-valuetext={`${settings.rate.toFixed(2)} 倍`}
@@ -235,10 +266,10 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
       </div>
       <footer className="reader-page-guide-footer reader-speech-actions">
         {active ? <>
-          <Button variant="secondary" type="button" onClick={stop}>停止朗读</Button>
+          <Button variant="secondary" type="button" onClick={stop}>结束朗读</Button>
           <Button type="button" disabled={status === 'starting'} onClick={togglePause}>{status === 'paused' ? '继续朗读' : '暂停朗读'}</Button>
         </> : status === 'error' && session.current ? <>
-          <Button variant="secondary" type="button" onClick={stop}>停止朗读</Button>
+          <Button variant="secondary" type="button" onClick={stop}>结束朗读</Button>
           <Button type="button" disabled={Boolean(blocked) || !voiceReady} onClick={retry}>重试朗读</Button>
         </> : <Button type="button" disabled={Boolean(blocked) || !voiceReady} onClick={start}>开始朗读</Button>}
       </footer>
