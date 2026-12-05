@@ -27,7 +27,7 @@ function text(value: unknown): string {
 }
 function render(candidates: ApiCandidate[], status = 'done', isTargetedSearch = false, expandedGroups: Record<string, boolean> = {}) {
   let stateIndex = 0
-  const states = [50, { name: '目标书', author: '作者', activeEditionKey: 'active' }, { activeEditionKey: 'active', sources: [{ sourceId, sourceFingerprint: 'fingerprint', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', searchDurationMs: 100 }] }, '目标书', true, '', '', null, null, [{ sourceId, name: '书源', group: '测试分组', fingerprint: 'fingerprint', enabled: true, customOrder: 0, sourceRevision: 'revision', origin: 'account' }], null, 0, expandedGroups, '', false]
+  const states = [50, { name: '目标书', author: '作者', activeEditionKey: 'active' }, { activeEditionKey: 'active', sources: [{ sourceId, sourceFingerprint: 'fingerprint', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', searchDurationMs: 100 }] }, '目标书', true, '', '', null, null, [{ sourceId, name: '书源', group: '测试分组', fingerprint: 'fingerprint', enabled: true, customOrder: 0, sourceRevision: 'revision', origin: 'account' }], null, 0, expandedGroups, '', false, null, {}]
   const jsx = (type: unknown, props: unknown) => ({ type, props })
   const module = { exports: {} as { BookSourcesPage: () => unknown } }
   runInNewContext(code, { URL, module, exports: module.exports, require: (name: string) => {
@@ -133,16 +133,18 @@ test('重试来源列表后仍可展开已加载的同域版本', async () => {
 })
 
 function refreshButton(tree: unknown): Node | undefined {
-  return nodes(tree).find((node) => (node.props as { title?: string } | undefined)?.title === '刷新已保存书源的最新章节')
+  return nodes(tree).find((node) => node.props?.title?.startsWith('刷新') && node.props.title.endsWith('最新章节'))
 }
 
-function renderRefreshing({ status = 'done', refreshPending }: { status?: string; refreshPending?: Promise<void> } = {}) {
+function renderRefreshing({ status = 'done', refreshPending, mixed = false }: { status?: string; refreshPending?: Promise<void>; mixed?: boolean } = {}) {
   let cursor = 0
   const slots: unknown[] = []
   let load: ((settle: () => void) => unknown) | undefined
   const requests: string[] = []
   const source = { sourceId, name: '书源', group: '测试分组', enabled: true, customOrder: 0, sourceRevision: 'r', origin: 'account' }
   const saved = { sourceId, sourceFingerprint: 'fp', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', lastChapter: '旧章节', searchDurationMs: 100 }
+  const discovered = { ...saved, sourceId: 'https://cached.example/source', status: 'discovered', candidateId: 'cached' }
+  const result = { ...candidate, sourceId: 'https://search.example/source' }
   const jsx = (type: unknown, props: unknown) => ({ type, props })
   const module = { exports: {} as { BookSourcesPage: () => unknown } }
   runInNewContext(code, { URL, AbortController, module, exports: module.exports, require: (name: string) => {
@@ -157,17 +159,20 @@ function renderRefreshing({ status = 'done', refreshPending }: { status?: string
     if (name.includes('source-domain')) return domains
     if (name.includes('book-source-groups')) return { groupBookSourcesByDomain }
     if (name.includes('time-format')) return { formatSourceRuleDateTime }
-    if (name.includes('book-cache-context')) return { useBookCache: () => ({}) }
+    if (name.includes('book-cache-context')) return { useBookCache: () => ({ invalidate() {} }) }
     if (name.includes('use-page-resource')) return { usePageNavigation: () => null, usePageLoadEffect: (effect: typeof load) => { load = effect } }
-    if (name.includes('use-book-search')) return { useBookSearch: () => ({ failedSources: [], sourceSummaries: [source], candidates: [], searchId: '', status, message: '', isTargetedSearch: false }) }
+    if (name.includes('use-book-search')) return { useBookSearch: () => ({ failedSources: [], sourceSummaries: [source], candidates: mixed ? [result] : [], candidateSearchId: () => 'search', searchId: '', status, message: '', isTargetedSearch: false }) }
     if (name.includes('api.ts')) return { apiFetch: async (path: string) => {
       requests.push(path)
       if (path.endsWith('reading-info')) return { book: { name: '目标书', activeEditionKey: 'active' } }
+      if (path.endsWith('/cached/open')) return { edition: { editionKey: 'cached-edition' } }
+      if (path === '/api/books') return { edition: { editionKey: 'search-edition' } }
       if (path.includes('/toc/refresh')) {
         await refreshPending
-        return { chapterCount: 10, latestChapterTitle: '新章节标题', unreadChapterCount: 0, position: null, previousChapterCount: 9, hasNewChapters: true }
+        const editionKey = new URL(path, 'https://test.example').searchParams.get('editionKey')
+        return { chapterCount: 10, latestChapterTitle: editionKey === 'active' ? '新章节标题' : `最新章节 ${editionKey}`, unreadChapterCount: 0, position: null, previousChapterCount: 9, hasNewChapters: true }
       }
-      return { sources: [saved], sourceSummaries: [source], activeEditionKey: 'active' }
+      return { sources: mixed ? [saved, discovered] : [saved], sourceSummaries: mixed ? [source, { ...source, sourceId: discovered.sourceId }] : [source], activeEditionKey: 'active' }
     } }
     return {}
   } })
@@ -175,6 +180,17 @@ function renderRefreshing({ status = 'done', refreshPending }: { status?: string
   const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); return render() }
   return { render, settle, requests, runLoad: () => load?.(() => {}) }
 }
+
+test('刷新覆盖已保存、已发现和本次搜索的书源', async () => {
+  const page = renderRefreshing({ mixed: true })
+  page.render(); page.runLoad()
+  refreshButton(await page.settle())?.props?.onClick?.()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const content = text(page.render())
+  assert.ok(content.includes('最新章节 cached-edition'))
+  assert.ok(content.includes('最新章节 search-edition'))
+  assert.deepEqual(page.requests.filter((path) => path.includes('/toc/refresh')).map((path) => new URL(path, 'https://test.example').searchParams.get('editionKey')), ['active', 'cached-edition', 'search-edition'])
+})
 
 test('标题栏右上角显示刷新按钮，搜索中禁用', async () => {
   const idle = renderRefreshing({ status: 'done' })
