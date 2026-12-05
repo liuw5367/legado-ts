@@ -1,5 +1,5 @@
 import { Sheet } from '../components/ui/sheet.tsx'
-import { usePageNavigation } from '../lib/use-page-resource.ts'
+import { usePageActivity, usePageNavigation } from '../lib/use-page-resource.ts'
 import { DialogPresence } from '../components/ui/animated-dialog.tsx'
 import { hasBookUpdate, setBookUpdate, subscribeBookUpdates } from '../lib/book-updates.ts'
 import { useBookCache } from '../lib/book-cache-context.tsx'
@@ -23,6 +23,7 @@ import { streamShelfRefresh, apiFetch, type ApiHome, type ApiShelfGroups, type A
 import { formatShanghaiDateTime } from '../lib/time-format.ts'
 import { useAuth } from '../lib/auth-context.tsx'
 import { hasSeenOnboarding } from '../lib/onboarding.ts'
+import type { ApiPosition, ApiToc } from '../lib/api.ts'
 
 type BookItem = ApiHome['bookshelf'][number] & { onBookshelf?: boolean }
 type View = 'bookshelf' | 'reading' | 'history'
@@ -209,6 +210,12 @@ function BookList({ batchBusy, onSingleBusy, pendingBooks, batchErrors, onRefres
 }
 
 function BookRow({ batchBusy, onSingleBusy, batchLoading, batchError, onRefreshed, view, item, showRemove, removing, onRemove, onOrganized, onReadingRemoved }: { batchBusy: boolean; onSingleBusy: (update: (count: number) => number) => void; batchLoading: boolean; batchError: string | undefined; onRefreshed: (bookId: string, editionKey: string, chapters: RefreshShelfChaptersResponse) => void; view: View; item: BookItem; showRemove: boolean; onOrganized: (message: string) => void; onReadingRemoved: (bookId: string) => void; removing: boolean; onRemove: (bookId: string) => void }) {
+  const navigate = useNavigate()
+  const page = usePageActivity()
+  const nextChapterRequest = useRef<AbortController | null>(null)
+  const [openingNextChapter, setOpeningNextChapter] = useState(false)
+  const [nextChapterMessage, setNextChapterMessage] = useState<{ message: string; tone: 'info' | 'error' } | null>(null)
+  useEffect(() => () => nextChapterRequest.current?.abort(), [page?.active])
   const [picker, setPicker] = useState<'join' | 'move' | 'group' | null>(null)
   const [confirmReadingRemoval, setConfirmReadingRemoval] = useState(false)
   const [removingReading, setRemovingReading] = useState(false)
@@ -256,7 +263,39 @@ function BookRow({ batchBusy, onSingleBusy, batchLoading, batchError, onRefreshe
       setRefreshError(error instanceof Error ? error.message : '刷新章节失败')
     } finally { setRefreshing(false); onSingleBusy((count) => count - 1) }
   }
-  const target = position === undefined ? `/books/${encodeURIComponent(book.id)}/read?editionKey=${encodeURIComponent(edition.editionKey)}` : `/books/${encodeURIComponent(book.id)}/read/${encodeURIComponent(position.chapterId)}?editionKey=${encodeURIComponent(edition.editionKey)}`
+  const bookPath = `/books/${encodeURIComponent(book.id)}`
+  const editionQuery = `?editionKey=${encodeURIComponent(edition.editionKey)}`
+  const target = bookPath + '/read' + (position === undefined ? '' : '/' + encodeURIComponent(position.chapterId)) + editionQuery
+
+  async function openNextChapter() {
+    if (nextChapterRequest.current || !user) return
+    const controller = new AbortController()
+    nextChapterRequest.current = controller
+    setOpeningNextChapter(true)
+    setNextChapterMessage(null)
+    try {
+      await navigation?.positions.flush(book.id, edition.editionKey)
+      const options = { signal: controller.signal }
+      const { toc } = await apiFetch<{ toc: ApiToc }>('/api' + bookPath + '/toc' + editionQuery, options, user.id)
+      const { position: current } = await apiFetch<{ position: ApiPosition | null }>('/api' + bookPath + '/position' + editionQuery, options, user.id)
+      if (controller.signal.aborted) return
+      const readable = toc.chapters.filter((chapter) => chapter.isVolume !== true)
+      if (readable.length === 0) throw new Error('目录中没有可阅读的章节')
+      const index = current ? readable.findIndex((chapter) => chapter.chapterId === current.chapterId) : -1
+      if (current && index < 0) throw new Error('当前阅读章节不在目录中')
+      const next = readable[index + 1]
+      if (!next) {
+        setNextChapterMessage({ message: '已阅读完', tone: 'info' })
+        return
+      }
+      navigate(bookPath + '/read/' + encodeURIComponent(next.chapterId) + editionQuery, { state: { backTo: '/', backState: { homeView: view } } })
+    } catch (error) {
+      if (!controller.signal.aborted) setNextChapterMessage({ message: error instanceof Error ? error.message : '打开下一章失败', tone: 'error' })
+    } finally {
+      nextChapterRequest.current = null
+      setOpeningNextChapter(false)
+    }
+  }
   return <article className="book-row">
     <Link className="book-row-main" to={view === 'reading' ? '/books/' + encodeURIComponent(book.id) + '/details?editionKey=' + encodeURIComponent(edition.editionKey) : target} state={{ backTo: '/', backState: { homeView: view } }} aria-label={`${view === 'reading' ? '查看详情' : '阅读'}：${book.name}`}>
       <BookCover name={book.name} coverUrl={book.customCoverUrl || book.coverUrl} />
@@ -267,6 +306,7 @@ function BookRow({ batchBusy, onSingleBusy, batchLoading, batchError, onRefreshe
       </span>
     </Link>
     <MoreMenu label={`更多操作：${book.name}`}>
+      {showRemove ? <button className="more-menu-item" type="button" disabled={openingNextChapter} onClick={() => void openNextChapter()}>{openingNextChapter ? '正在打开…' : '阅读下章'}</button> : null}
       {view === 'reading' ? <Link className="more-menu-item" to={target} state={{ backTo: '/', backState: { homeView: view } }}>继续阅读</Link> : null}
       <Link className="more-menu-item" to={'/books/' + encodeURIComponent(book.id) + '/details?editionKey=' + encodeURIComponent(edition.editionKey)} state={{ backTo: '/', backState: { homeView: view } }}>查看详情</Link>
       <Link className="more-menu-item" to={`/books/${encodeURIComponent(book.id)}/toc?editionKey=${encodeURIComponent(edition.editionKey)}`} state={{ backTo: '/', backState: { homeView: view } }}>查看目录</Link>
@@ -279,6 +319,7 @@ function BookRow({ batchBusy, onSingleBusy, batchLoading, batchError, onRefreshe
         setConfirmReadingRemoval(true)
       }}>{readingAction}</button> : null}
     </MoreMenu>
+    {nextChapterMessage ? <FloatingMessage {...nextChapterMessage} onDismiss={() => setNextChapterMessage(null)} /> : null}
     <DialogPresence>{confirmReadingRemoval ? <Sheet open title={item.onBookshelf ? `清除《${book.name}》的阅读进度？` : `删除《${book.name}》的阅读记录？`} onOpenChange={(open) => {
       if (!open && !removingReading) setConfirmReadingRemoval(false)
     }}>
