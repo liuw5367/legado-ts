@@ -1192,8 +1192,8 @@ dialog .button:not(.secondary) { min-width: calc(4em + 20px); }
 .reader-speech-toggle svg, .reader-speech-stop svg { position: relative; width: 20px; height: 20px; }
 .reader-speech-stop svg { width: 16px; height: 16px; }
 .reader-speech-toggle[data-progress-ring="true"] { color: var(--primary-foreground); }
-.reader-speech-toggle[data-progress-ring="true"]::before { position: absolute; inset: 0; border-radius: inherit; background: conic-gradient(var(--primary) var(--speech-progress), var(--border) 0); content: ''; }
-.reader-speech-toggle[data-progress-ring="true"]::after { position: absolute; inset: 3px; border: 1px solid var(--card); border-radius: inherit; background: var(--primary); content: ''; }
+.reader-speech-toggle[data-progress-ring="true"]::before { position: absolute; inset: 0; border-radius: inherit; background: conic-gradient(color-mix(in srgb, var(--primary) 60%, var(--primary-foreground)) var(--speech-progress), var(--border) 0); content: ''; }
+.reader-speech-toggle[data-progress-ring="true"]::after { position: absolute; inset: 3px; border-radius: inherit; background: var(--primary); content: ''; }
 .reader-speech-toggle svg { z-index: 1; }
 .reader-speech-dialog { position: fixed; inset: 0; width: min(calc(100% - 32px - var(--safe-left) - var(--safe-right)), 420px); max-width: none; max-height: calc(100dvh - 32px - var(--safe-top) - var(--safe-bottom)); margin: auto; padding: 0; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--background); color: var(--foreground); }
 .reader-speech-dialog::backdrop { background: rgb(24 21 17 / 52%); }
