@@ -1186,3 +1186,19 @@ dialog .button:not(.secondary) { min-width: calc(4em + 20px); }
 .failed-source-info p { margin: 4px 0 0; }
 .failed-source-item > .button { flex-shrink: 0; }
 .failed-source-error { padding: 0 16px 14px; }
+
+.reader-speech-toggle.reader-theme-toggle { grid-column: 1; grid-row: 1; justify-self: start; }
+.reader-speech-toggle[data-playing="true"] { color: var(--primary); border-color: var(--primary); }
+.reader-speech-dialog { position: fixed; inset: 0; width: min(calc(100% - 32px - var(--safe-left) - var(--safe-right)), 420px); max-width: none; max-height: calc(100dvh - 32px - var(--safe-top) - var(--safe-bottom)); margin: auto; padding: 0; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--background); color: var(--foreground); }
+.reader-speech-dialog::backdrop { background: rgb(24 21 17 / 52%); }
+.reader-speech-fields { padding: 0 20px 14px; }
+.reader-speech-rate, .reader-speech-voice { display: grid; gap: 6px; font-size: 13px; font-weight: 650; }
+.reader-speech-rate > span { display: flex; justify-content: space-between; }
+.reader-speech-value, .reader-speech-ticks { font-variant-numeric: tabular-nums; }
+.reader-speech-rate input { width: 100%; height: 28px; margin: 0; accent-color: var(--primary); }
+.reader-speech-ticks { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0 -12px; color: var(--muted); font-size: 11px; text-align: center; }
+.reader-speech-ticks span::before { display: block; width: 1px; height: 4px; margin: 0 auto 3px; background: var(--muted); content: ''; }
+.reader-speech-voice { margin-top: 16px; }
+.reader-speech-voice select { width: 100%; min-height: var(--control-height); padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--foreground); font: inherit; font-weight: 400; }
+.reader-speech-fields p { margin: 10px 0 0; }
+.reader-speech-actions { justify-content: flex-end; }

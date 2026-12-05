@@ -19,7 +19,7 @@ import { LoadingState } from '../components/loading-state.tsx'
 import { ReaderIcon } from '../components/reader-icon.tsx'
 import { browserUrl, cancelReaderGesture, chapterCharacterCount, finishReaderGesture, isReaderTap, moveReaderGesture, startReaderGesture, type ReaderGesture, type ReaderTapPoint } from '../lib/reader-interactions.ts'
 import { pageReturnState } from '../lib/page-navigation.ts'
-import { anchorFromViewport, clampPageIndex, pageActionForTap, pageCountFromScrollWidth, pageIndexForAnchor, pageLabel, pageTapZoneBoundaryRange, resizePageTapZones, type PageLayout, type PageTapZoneBoundary, type ReaderAnchor, type ReaderPageAction } from '../lib/reader-pagination.ts'
+import { anchorFromViewport, clampPageIndex, firstVisibleParagraphIndex, pageActionForTap, pageCountFromScrollWidth, pageIndexForAnchor, pageLabel, pageTapZoneBoundaryRange, resizePageTapZones, type PageLayout, type PageTapZoneBoundary, type ReaderAnchor, type ReaderPageAction } from '../lib/reader-pagination.ts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ReaderSettingsPanel } from '../components/reader-settings-panel.tsx'
@@ -29,6 +29,7 @@ import { apiFetch, type ApiTocChapter, type ApiContent, type ApiPageTapAction, t
 import { useReaderSettings } from '../lib/settings-context.tsx'
 import { readingDocument } from '../lib/html-content.ts'
 import { readingParagraphTexts } from '@legado/source-core'
+import { ReaderSpeech } from '../components/reader-speech.tsx'
 import { ReaderBody } from '../components/reader-body.tsx'
 
 type ReaderPanel = 'toc' | 'settings' | 'marks' | null
@@ -621,6 +622,24 @@ export function ReaderPage() {
     setThemeRetry(null)
     try { await updateSettings({ theme: target }) } catch { setThemeRetry(target) }
   }
+  const speechUnavailable = bodyFailed ? '正文加载失败，请先重试加载。'
+    : refreshing || content?.chapter.chapterId !== chapterId || !positionLoaded || (paged && !pageLayout.pageCount) ? '正文位置尚未就绪。'
+      : !texts.some((text) => text.trim()) ? '本章没有可朗读的正文。' : ''
+
+  function speechStart() {
+    const article = articleRef.current
+    if (!article) return undefined
+    const toolbar = article.parentElement?.querySelector('.reader-topbar[data-visible="true"]')
+    const top = Math.max(0, toolbar?.getBoundingClientRect().bottom ?? 0)
+    const point = visibleTextPoint(article, paged, top)
+    if (point) return point
+    const firstVisible = paged ? firstVisibleParagraphIndex(article) : Number(
+      [...article.querySelectorAll<HTMLElement>('[data-paragraph]:not([hidden])')]
+        .find((block) => block.getBoundingClientRect().bottom > top)?.dataset.paragraph,
+    )
+    return firstVisible !== undefined && Number.isInteger(firstVisible) ? { paragraphIndex: firstVisible, offset: 0 } : undefined
+  }
+
   const address = browserUrl(content?.chapter.chapterUrl) ?? browserUrl(chapter?.chapterUrl)
   return <section className={`reader-page${paged && !bodyFailed ? ' reader-page-paged' : ''}`} onKeyDown={(event) => {
     if (event.key === 'Escape') {
@@ -758,7 +777,7 @@ export function ReaderPage() {
     {positionError.length > 0 ? <DismissibleMessage onDismiss={() => setPositionError('')} className="error reader-position-error" role="alert">{positionError}<button className="text-button" type="button" onClick={() => void navigation?.positions.retry(bookId, editionKey).then((result) => { if (result !== undefined) { setPosition(result); setPositionError('') } }, (reason: unknown) => setPositionError(reason instanceof Error ? reason.message : '阅读位置保存失败'))}>重试</button></DismissibleMessage> : null}
     {controlsVisible && !bodyFailed ? <div className="reader-controls-backdrop" aria-hidden="true" onClick={() => setControlsVisible(false)} onWheel={(event) => event.preventDefault()} onTouchMove={(event) => event.preventDefault()} /> : null}
     <div className="reader-bottom-bar" data-visible={showControls} inert={!showControls}>
-      <div className="reader-exit-row"><PageBackButton className="reader-exit" label="退出阅读" /><button className="reader-theme-toggle" type="button" aria-label={dark ? '切换日间模式' : '切换夜间模式'} title={dark ? '切换日间模式' : '切换夜间模式'} disabled={settingsSaving} onClick={() => void toggleTheme()}>{dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}</button></div>
+      <div className="reader-exit-row">{pageActivity?.active !== false ? <ReaderSpeech key={positionIdentity} texts={texts} unavailable={speechUnavailable} getStart={speechStart} /> : null}<PageBackButton className="reader-exit" label="退出阅读" /><button className="reader-theme-toggle" type="button" aria-label={dark ? '切换日间模式' : '切换夜间模式'} title={dark ? '切换日间模式' : '切换夜间模式'} disabled={settingsSaving} onClick={() => void toggleTheme()}>{dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}</button></div>
       <nav className="reader-chapter-nav" aria-label="章节导航"><button className="reader-nav-button" type="button" disabled={previous === undefined} onClick={() => { if (previous !== undefined) navigate(chapterLink(bookId, previous, editionKey), { replace: true, state: location.state }) }}>上一章</button><span className="reader-word-count" aria-label={bodyFailed ? '章内进度暂不可用' : paged ? `分页进度 ${pageCounter}，${wordCountLabel}` : '章节字数'}>{bodyFailed ? '—' : paged ? <><span>{pageCounter}</span><span className="reader-word-count-separator" aria-hidden="true">·</span><span>{wordCountLabel}</span></> : wordCountLabel}</span><button className="reader-nav-button" type="button" disabled={next === undefined} onClick={() => { if (next !== undefined) navigate(chapterLink(bookId, next, editionKey), { replace: true, state: location.state }) }}>下一章</button></nav>
       <nav className="reader-shortcuts" aria-label="阅读快捷操作">
         <button type="button" className="reader-shortcut" aria-label="目录" onClick={() => setPanel('toc')}><ReaderIcon name="toc" /><span>目录</span></button>
