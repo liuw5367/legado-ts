@@ -26,7 +26,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { ReaderSettingsPanel } from '../components/reader-settings-panel.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Sheet } from '../components/ui/sheet.tsx'
-import { apiFetch, type ApiTocChapter, type ApiContent, type ApiPageTapAction, type ApiPageTapZones, type ApiPosition, type ApiToc } from '../lib/api.ts'
+import { ApiError, apiFetch, type ApiTocChapter, type ApiContent, type ApiPageTapAction, type ApiPageTapZones, type ApiPosition, type ApiToc } from '../lib/api.ts'
 import { useReaderSettings } from '../lib/settings-context.tsx'
 import { readingDocument } from '../lib/html-content.ts'
 import { readingParagraphTexts } from '@legado/source-core'
@@ -111,7 +111,7 @@ export function ReaderPage() {
   const paginationAnchorRef = useRef<ReaderAnchor | null>(null)
   const readingModeRef = useRef(settings.readingMode)
   const requestIdRef = useRef(0)
-  const liveToc = cache.get(bookId, editionKey)?.toc ?? toc
+  const liveToc = cache.getDirectory(bookId, editionKey) ?? toc
 
   const readingContent = useMemo(() => content ? readingDocument({ ...content, baseUrl: content.finalUrl ?? content.chapter.chapterUrl }) : { blocks: [] }, [content])
   const texts = useMemo(() => readingParagraphTexts(readingContent), [readingContent])
@@ -195,8 +195,21 @@ export function ReaderPage() {
     const options = { signal: controller.signal }
     const path = '/api/books/' + encodeURIComponent(bookId)
     const query = '?editionKey=' + encodeURIComponent(editionKey)
-    const snapshotRequest = loadBookSnapshot(cache, bookId, editionKey)
-    const bodyRequest = snapshotRequest.then(() => apiFetch<{ content: { content: ApiContent; runtimeWarning?: string } }>(`${path}/chapters/${encodeURIComponent(chapterId)}${query}`, options)).then(({ content: result }) => {
+    const directoryRequest = cache.loadDirectory(bookId, editionKey)
+    // 正文接口只需要目录已落库，reading-info 留给共享快照并行获取。
+    void loadBookSnapshot(cache, bookId, editionKey).catch(() => undefined)
+    const readBody = () => apiFetch<{ content: { content: ApiContent; runtimeWarning?: string } }>(`${path}/chapters/${encodeURIComponent(chapterId)}${query}`, options)
+    const bodyRequest = directoryRequest.then(async () => {
+      try { return await readBody() }
+      catch (reason) {
+        // 浏览器目录可能比服务端目录存活更久，只在服务端缺少目录时重建并补发一次。
+        if (!isCurrent() || !(reason instanceof ApiError) || reason.code !== 'not-found' || reason.message !== '目录尚未加载') throw reason
+        cache.invalidate(bookId, editionKey)
+        await cache.loadDirectory(bookId, editionKey)
+        void loadBookSnapshot(cache, bookId, editionKey).catch(() => undefined)
+        return readBody()
+      }
+    }).then(({ content: result }) => {
       if (!isCurrent()) return false
       cache.setContent(bookId, editionKey, chapterId, result.content)
       setContent(result.content)
@@ -204,13 +217,13 @@ export function ReaderPage() {
       return true
     }).catch((reason: unknown) => {
       if (!isCurrent()) return false
-      const snapshot = cache.get(bookId, editionKey)
-      if (snapshot !== undefined && !snapshot.toc.chapters.some((chapter) => chapter.chapterId === chapterId && chapter.isVolume !== true)) {
+      const currentToc = cache.getDirectory(bookId, editionKey)
+      if (currentToc !== undefined && !currentToc.chapters.some((chapter) => chapter.chapterId === chapterId && chapter.isVolume !== true)) {
         navigate('/books/' + encodeURIComponent(bookId) + '/read' + query, { replace: true, state: location.state })
       } else setError(reason instanceof Error ? reason.message : '正文加载失败')
       return false
     })
-    void snapshotRequest.then(({ toc: currentToc }) => { if (isCurrent()) setToc(currentToc) }, () => undefined)
+    void directoryRequest.then((currentToc) => { if (isCurrent()) setToc(currentToc) }, () => undefined)
 
     let syncingPosition = false
     async function syncPosition() {

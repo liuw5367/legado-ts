@@ -24,6 +24,8 @@ export class BookCache {
   }
   private bookId = ''
   private snapshots = new Map<string, BookSnapshot>()
+  private directories = new Map<string, ApiToc>()
+  private directoryRequests = new Map<string, { controller: AbortController; promise: Promise<ApiToc> }>()
   private positions = new Map<string, ApiPosition | null>()
   private currentContent: { editionKey: string; chapterId: string; content: ApiContent } | undefined
   private requests = new Map<string, { controller: AbortController; promise: Promise<BookSnapshot> }>()
@@ -37,7 +39,33 @@ export class BookCache {
   invalidate(bookId: string, editionKey: string) {
     if (bookId !== this.bookId) return
     this.requests.get(editionKey)?.controller.abort()
+    this.directoryRequests.get(editionKey)?.controller.abort()
+    this.directoryRequests.delete(editionKey)
+    this.directories.delete(editionKey)
     this.requests.delete(editionKey); this.snapshots.delete(editionKey); this.notify()
+  }
+  getDirectory(bookId: string, editionKey: string) { return bookId === this.bookId ? this.directories.get(editionKey) ?? this.snapshots.get(editionKey)?.toc : undefined }
+  loadDirectory(bookId: string, editionKey: string, refresh = false): Promise<ApiToc> {
+    this.select(bookId)
+    const pending = this.directoryRequests.get(editionKey)
+    if (!refresh && pending) return pending.promise
+    const cached = this.directories.get(editionKey) ?? this.snapshots.get(editionKey)?.toc
+    if (!refresh && cached) return Promise.resolve(cached)
+    pending?.controller.abort()
+    const controller = new AbortController()
+    const query = '?editionKey=' + encodeURIComponent(editionKey) + (refresh ? '&refresh=true' : '')
+    const promise = apiFetch<{ toc: ApiToc }>(`/api/books/${encodeURIComponent(bookId)}/toc${query}`, { signal: controller.signal }).then(({ toc }) => {
+      if (controller.signal.aborted || this.bookId !== bookId) throw new DOMException('目录请求已失效', 'AbortError')
+      this.directories.set(editionKey, toc)
+      const snapshot = this.snapshots.get(editionKey)
+      if (snapshot) this.snapshots.set(editionKey, { ...snapshot, toc })
+      this.notify()
+      return toc
+    }).finally(() => {
+      if (this.directoryRequests.get(editionKey)?.controller === controller) this.directoryRequests.delete(editionKey)
+    })
+    this.directoryRequests.set(editionKey, { controller, promise })
+    return promise
   }
   invalidateContent() {
     this.currentContent = undefined
@@ -66,6 +94,8 @@ export class BookCache {
   clear() {
     this.optionsRequest?.controller.abort(); this.optionsRequest = undefined; this.editionOptions = undefined
     for (const request of this.requests.values()) request.controller.abort()
+    for (const request of this.directoryRequests.values()) request.controller.abort()
+    this.directoryRequests.clear(); this.directories.clear()
     this.requests.clear(); this.snapshots.clear(); this.positions.clear(); this.currentContent = undefined; this.bookId = ''; this.notify()
   }
   async load(bookId: string, editionKey: string, loader: Loader, refresh = false): Promise<BookSnapshot> {
@@ -78,8 +108,9 @@ export class BookCache {
     const controller = new AbortController()
     const promise = loader(controller.signal).then((value) => {
       if (controller.signal.aborted || bookId !== this.bookId) throw new DOMException('目录请求已失效', 'AbortError')
-      this.snapshots.set(editionKey, value); this.notify()
-      return value
+      const current = { ...value, toc: this.directories.get(editionKey) ?? value.toc }
+      this.snapshots.set(editionKey, current); this.notify()
+      return current
     }).finally(() => { if (this.requests.get(editionKey)?.controller === controller) this.requests.delete(editionKey) })
     this.requests.set(editionKey, { controller, promise })
     return promise
@@ -91,9 +122,9 @@ export function loadBookSnapshot(cache: BookCache, bookId: string, editionKey: s
   const query = '?editionKey=' + encodeURIComponent(editionKey)
   return cache.load(bookId, editionKey, async (signal) => {
     const [toc, info] = await Promise.all([
-      apiFetch<{ toc: ApiToc }>(path + '/toc' + query + (refresh ? '&refresh=true' : ''), { signal }),
+      cache.loadDirectory(bookId, editionKey, refresh),
       apiFetch<BookReadingInfo>(path + '/reading-info' + query, { signal }),
     ])
-    return { toc: toc.toc, info }
+    return { toc, info }
   }, refresh)
 }

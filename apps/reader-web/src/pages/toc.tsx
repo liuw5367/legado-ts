@@ -55,9 +55,7 @@ export function TocPage() {
     const path = '/api/books/' + encodeURIComponent(bookId)
     const query = '?editionKey=' + encodeURIComponent(editionKey)
     const snapshot = refresh ? undefined : cache.get(bookId, editionKey)
-    const directory = snapshot === undefined
-      ? apiFetch<{ toc: ApiToc }>(path + '/toc' + query + (refresh ? '&refresh=true' : '')).then((result) => result.toc)
-      : Promise.resolve(snapshot.toc)
+    const directory = cache.loadDirectory(bookId, editionKey, refresh)
     const info = snapshot === undefined ? apiFetch<BookReadingInfo>(path + '/reading-info' + query) : Promise.resolve(snapshot.info)
     const cachedPosition = cache.getPosition(bookId, editionKey)
     const reading = cachedPosition === undefined
@@ -103,7 +101,7 @@ export function TocPage() {
   }
 
   const snapshot = cache.get(bookId, editionKey)
-  const displayedToc = isCurrentToc(toc, bookId, editionKey) ? toc : snapshot?.toc ?? null
+  const displayedToc = cache.getDirectory(bookId, editionKey) ?? toc
   const currentToc = isCurrentToc(displayedToc, bookId, editionKey) ? displayedToc : null
   const chapters = currentToc?.chapters.filter((chapter) => chapter.isVolume !== true) ?? []
   const currentPosition = cache.getPosition(bookId, editionKey) ?? position

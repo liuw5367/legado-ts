@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BookCache, type BookSnapshot } from '../src/lib/book-cache.ts'
+import { BookCache, loadBookSnapshot, type BookSnapshot } from '../src/lib/book-cache.ts'
 import type { ApiContent } from '../src/lib/api.ts'
 import { SearchOperation } from '../src/lib/search-operation.ts'
 import { stepSetting } from '../src/lib/setting-step.ts'
@@ -42,6 +42,36 @@ test('shared book cache merges requests, retains success on refresh failure and 
   await cache.load('b', 'e', async () => snapshot('r3'), true)
   late.resolve(snapshot('r2')); await rejected
   assert.equal(cache.get('b', 'e')?.toc.revision, 'r3')
+})
+
+test('directory is available while book information is pending and shares the snapshot request', async (t) => {
+  const config = { PUBLIC_SUPABASE_URL: 'http://127.0.0.1:8787', PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'reader-web-page-fixture-key' }
+  const original = Object.keys(config).map((key) => [key, process.env[key]] as const)
+  Object.assign(process.env, config)
+  t.after(() => {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  const cache = new BookCache()
+  const info = deferred<Response>()
+  let directoryRequests = 0
+  t.mock.method(globalThis, 'fetch', async (path: string) => {
+    if (path.includes('/reading-info?')) return info.promise
+    assert.match(path, /\/toc\?editionKey=e$/u)
+    directoryRequests++
+    return Response.json({ toc: snapshot('r1').toc })
+  })
+  const fullSnapshot = loadBookSnapshot(cache, 'b', 'e')
+  assert.equal((await cache.loadDirectory('b', 'e')).revision, 'r1')
+  assert.equal(cache.get('b', 'e'), undefined)
+  assert.equal((await cache.loadDirectory('b', 'e')).revision, 'r1')
+  assert.equal(directoryRequests, 1)
+  info.resolve(Response.json(snapshot('r1').info))
+  assert.equal((await fullSnapshot).toc.revision, 'r1')
+  cache.invalidate('b', 'e')
+  assert.equal(cache.getDirectory('b', 'e'), undefined)
 })
 
 test('cache isolates editions and discards previous book, account and in-flight writes', async () => {
