@@ -1,3 +1,4 @@
+import { Input } from '../components/ui/input.tsx'
 import { AnimatedDialog, DialogPresence } from '../components/ui/animated-dialog.tsx'
 import { setBookUpdate } from '../lib/book-updates.ts'
 import { useAuth } from '../lib/auth-context.tsx'
@@ -17,7 +18,7 @@ import { MoreMenu } from '../components/more-menu.tsx'
 import { PageBackButton } from '../components/page-back-button.tsx'
 import { LoadingState } from '../components/loading-state.tsx'
 import { ReaderIcon } from '../components/reader-icon.tsx'
-import { browserUrl, cancelReaderGesture, chapterCharacterCount, finishReaderGesture, isReaderTap, moveReaderGesture, startReaderGesture, type ReaderGesture, type ReaderTapPoint } from '../lib/reader-interactions.ts'
+import { browserUrl, cancelReaderGesture, chapterCharacterCount, finishReaderGesture, isReaderTap, moveReaderGesture, normalizeChapterText, startReaderGesture, type ReaderGesture, type ReaderTapPoint } from '../lib/reader-interactions.ts'
 import { pageReturnState } from '../lib/page-navigation.ts'
 import { anchorFromViewport, clampPageIndex, firstVisibleParagraphIndex, pageActionForTap, pageCountFromScrollWidth, pageIndexForAnchor, pageLabel, pageTapZoneBoundaryRange, resizePageTapZones, type PageLayout, type PageTapZoneBoundary, type ReaderAnchor, type ReaderPageAction } from '../lib/reader-pagination.ts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
@@ -802,19 +803,22 @@ function ReaderTocPanel({ open, bookId, editionKey, chapters, currentChapterId, 
   const cache = useBookCache()
   const location = useLocation()
   const currentIndex = chapters.findIndex((chapter) => chapter.chapterId === currentChapterId)
+  const [filter, setFilter] = useState('')
+  const query = normalizeChapterText(filter)
+  useEffect(() => { setFilter('') }, [open, bookId, editionKey])
   const [reversed, setReversed] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!open || currentIndex < 0) return
+    if (!open || currentIndex < 0 || query) return
     const frame = window.requestAnimationFrame(() => {
       const current = listRef.current?.querySelector<HTMLElement>('.reader-toc-row.current')
       current?.scrollIntoView({ block: 'center' })
       current?.focus({ preventScroll: true })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [currentIndex, open, reversed])
+  }, [currentIndex, open, reversed, query])
   async function refreshDirectory() {
     if (refreshing) return
     setRefreshing(true)
@@ -827,8 +831,11 @@ function ReaderTocPanel({ open, bookId, editionKey, chapters, currentChapterId, 
       setRefreshing(false)
     }
   }
-  const orderedChapters = reversed ? [...chapters].reverse() : chapters
-  return <div className="reader-toc-panel"><div className="reader-toc-actions"><Link className="button secondary page-action reader-toc-directory" to={`/books/${encodeURIComponent(bookId)}/toc?editionKey=${encodeURIComponent(editionKey)}`} state={readerReturnState(location)} onClick={onNavigate}><Maximize2 aria-hidden="true" /><span>展开</span></Link><div className="reader-toc-utility-actions"><Button className="page-action" variant="secondary" size="sm" type="button" onClick={() => setReversed((value) => !value)}>{reversed ? <ArrowUpWideNarrow aria-hidden="true" /> : <ArrowDownWideNarrow aria-hidden="true" />}<span>{reversed ? '正序' : '倒序'}</span></Button><Button className="page-action" variant="secondary" size="sm" type="button" aria-label="到顶部" title="到顶部" onClick={() => listRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUpToLine aria-hidden="true" /></Button><Button className="page-action" variant="secondary" size="sm" type="button" aria-label="到底部" title="到底部" onClick={() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })}><ArrowDownToLine aria-hidden="true" /></Button><Button className="page-action" variant="secondary" size="sm" type="button" aria-label="刷新目录数据" disabled={refreshing} onClick={() => void refreshDirectory()}><RefreshCw aria-hidden="true" /><span>{refreshing ? '刷新中…' : '刷新'}</span></Button></div></div>{refreshError.length > 0 ? <DismissibleMessage onDismiss={() => setRefreshError('')} className="error reader-toc-error" role="alert">{refreshError}<button className="text-button" type="button" disabled={refreshing} onClick={() => void refreshDirectory()}>重试</button></DismissibleMessage> : null}<div className="reader-toc-list" ref={listRef}>{orderedChapters.map((chapter) => <Link className={`reader-toc-row ${chapter.chapterId === currentChapterId ? 'current' : ''}`} aria-current={chapter.chapterId === currentChapterId ? 'location' : undefined} key={chapter.chapterId} to={chapterLink(bookId, chapter, editionKey)} replace state={location.state} onClick={onNavigate}><span className="toc-index">{chapter.index + 1}</span><span>{chapter.title}</span>{chapter.chapterId === currentChapterId ? <span className="toc-check" aria-label="当前阅读章节">✓</span> : null}</Link>)}</div></div>
+  const matches = query ? chapters.filter((chapter) => normalizeChapterText(chapter.title).includes(query)) : chapters
+  const orderedChapters = reversed ? [...matches].reverse() : matches
+  return <div className="reader-toc-panel"><div className="reader-toc-actions"><Link className="button secondary page-action reader-toc-directory" to={`/books/${encodeURIComponent(bookId)}/toc?editionKey=${encodeURIComponent(editionKey)}`} state={readerReturnState(location)} onClick={onNavigate}><Maximize2 aria-hidden="true" /><span>展开</span></Link><div className="reader-toc-utility-actions"><Button className="page-action" variant="secondary" size="sm" type="button" onClick={() => setReversed((value) => !value)}>{reversed ? <ArrowUpWideNarrow aria-hidden="true" /> : <ArrowDownWideNarrow aria-hidden="true" />}<span>{reversed ? '正序' : '倒序'}</span></Button><Button className="page-action" variant="secondary" size="sm" type="button" aria-label="到顶部" title="到顶部" onClick={() => listRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUpToLine aria-hidden="true" /></Button><Button className="page-action" variant="secondary" size="sm" type="button" aria-label="到底部" title="到底部" onClick={() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })}><ArrowDownToLine aria-hidden="true" /></Button><Button className="page-action" variant="secondary" size="sm" type="button" aria-label="刷新目录数据" disabled={refreshing} onClick={() => void refreshDirectory()}><RefreshCw aria-hidden="true" /><span>{refreshing ? '刷新中…' : '刷新'}</span></Button></div></div>{refreshError.length > 0 ? <DismissibleMessage onDismiss={() => setRefreshError('')} className="error reader-toc-error" role="alert">{refreshError}<button className="text-button" type="button" disabled={refreshing} onClick={() => void refreshDirectory()}>重试</button></DismissibleMessage> : null}<div className="toc-filter-row"><Input aria-label="筛选章节" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="筛选章节" />{filter ? <Button type="button" size="sm" variant="secondary" onClick={() => setFilter('')}>清空</Button> : null}</div>
+    {query ? <p className="muted small" role="status">{matches.length ? `${matches.length} 个匹配` : '没有匹配的章节'}</p> : null}
+    <div className="reader-toc-list" ref={listRef}>{orderedChapters.map((chapter) => <Link className={`reader-toc-row ${chapter.chapterId === currentChapterId ? 'current' : ''}`} aria-current={chapter.chapterId === currentChapterId ? 'location' : undefined} key={chapter.chapterId} to={chapterLink(bookId, chapter, editionKey)} replace state={location.state} onClick={onNavigate}><span className="toc-index">{chapter.index + 1}</span><span>{chapter.title}</span>{chapter.chapterId === currentChapterId ? <span className="toc-check" aria-label="当前阅读章节">✓</span> : null}</Link>)}</div></div>
 }
 
 export function ReaderEntryPage() {

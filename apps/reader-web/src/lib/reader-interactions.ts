@@ -85,3 +85,5 @@ export function browserUrl(value: string | undefined): string | undefined {
   if (value === undefined) return undefined
   try { const url = new URL(value); return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined } catch { return undefined }
 }
+
+export function normalizeChapterText(value: string): string { return value.normalize('NFKC').toLocaleLowerCase().trim() }

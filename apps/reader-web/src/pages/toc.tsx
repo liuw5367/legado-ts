@@ -16,7 +16,7 @@ import { Input } from '../components/ui/input.tsx'
 import { Select } from '../components/ui/select.tsx'
 import { apiFetch, type ApiTocChapter, type ApiPosition, type ApiToc } from '../lib/api.ts'
 import { useBookCache } from '../lib/book-cache-context.tsx'
-import { isCurrentToc } from '../lib/reader-interactions.ts'
+import { isCurrentToc, normalizeChapterText } from '../lib/reader-interactions.ts'
 
 export function TocPage() {
   const page = usePageActivity()
@@ -161,8 +161,6 @@ function filterEntries(entries: ApiTocChapter[], filter: string): ApiTocChapter[
   }
   return filtered
 }
-
-function normalizeChapterText(value: string): string { return value.normalize('NFKC').toLocaleLowerCase().trim() }
 
 function reverseEntries(entries: ApiTocChapter[]): ApiTocChapter[] {
   const groups: ApiTocChapter[][] = []
