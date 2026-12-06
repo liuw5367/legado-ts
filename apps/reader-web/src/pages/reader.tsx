@@ -72,10 +72,17 @@ export function ReaderPage() {
   const blockedClickRef = useRef(false)
   const restoredPositionRef = useRef(false)
   const previousChapterEndRef = useRef<string | null>(location.hash === '#last-page' ? chapterId : null)
-  const [content, setContent] = useState<ApiContent | null>(null)
+  const [loadedContent, setLoadedContent] = useState<{ identity: string; content: ApiContent } | null>(null)
+  const content = loadedContent?.identity === positionIdentity ? loadedContent.content : null
+  const setContent = (value: ApiContent | null) => setLoadedContent(value === null ? null : { identity: positionIdentity, content: value })
   const [toc, setToc] = useState<ApiToc | null>(null)
   const [position, setPosition] = useState<ApiPosition | null>(null)
-  const [positionLoaded, setPositionLoaded] = useState(false)
+  const [readyPositionIdentity, setReadyPositionIdentity] = useState<string | null>(null)
+  const positionLoaded = readyPositionIdentity === positionIdentity
+  const readyPositionRef = useRef<string | null>(null)
+  const movedBeforeRestoreRef = useRef(false)
+  const retryPositionLoadRef = useRef<(() => void) | null>(null)
+  const [positionLoadError, setPositionLoadError] = useState('')
   const [error, setError] = useState('')
   const [positionError, setPositionError] = useState('')
   const [panel, setPanel] = useState<ReaderPanel>(null)
@@ -173,48 +180,86 @@ export function ReaderPage() {
   usePageLoadEffect((settle) => {
     const requestId = ++requestIdRef.current
     const cachedContent = cache.getContent(bookId, editionKey, chapterId)
-    setControlsVisible(false); setPageGuideVisible(false); restoredPositionRef.current = false; setPanel(null); setContent(cachedContent ?? null); setToc(null); setPosition(null); setPositionLoaded(false); setError(''); setPositionError(''); setRefreshing(false); setRefreshError(''); setContentWarning(''); setPageLayout({ pageWidth: 0, pageCount: 0 }); setPageIndex(0); setPaginationError('')
+    setControlsVisible(false); setPageGuideVisible(false); restoredPositionRef.current = false; setPanel(null); setContent(cachedContent ?? null); setToc(null); setPosition(null); setReadyPositionIdentity(null); setError(''); setPositionError(''); setRefreshing(false); setRefreshError(''); setContentWarning(''); setPageLayout({ pageWidth: 0, pageCount: 0 }); setPageIndex(0); setPaginationError('')
     latestPositionRef.current = null
     positionVersionRef.current = -1
     latestAnchorRef.current = null
     paginationAnchorRef.current = null
-    let active = true
+    readyPositionRef.current = null
+    movedBeforeRestoreRef.current = false
+    setPositionLoadError('')
+    window.scrollTo({ top: 0, behavior: 'auto' })
+
     const controller = new AbortController()
+    const isCurrent = () => !controller.signal.aborted && requestId === requestIdRef.current
+    const options = { signal: controller.signal }
+    const path = '/api/books/' + encodeURIComponent(bookId)
+    const query = '?editionKey=' + encodeURIComponent(editionKey)
     const snapshotRequest = loadBookSnapshot(cache, bookId, editionKey)
-    void Promise.all([
-      snapshotRequest.then(() => apiFetch<{ content: { content: ApiContent; runtimeWarning?: string } }>(`/api/books/${encodeURIComponent(bookId)}/chapters/${encodeURIComponent(chapterId)}?editionKey=${encodeURIComponent(editionKey)}`, { signal: controller.signal })),
-      snapshotRequest,
-      apiFetch<{ position: ApiPosition | null }>(`/api/books/${encodeURIComponent(bookId)}/position?editionKey=${encodeURIComponent(editionKey)}`, { signal: controller.signal }),
-    ]).then(async ([contentResult, tocResult, positionResult]) => {
-      if (!active || requestId !== requestIdRef.current) return
-      if (editionKey.length > 0 && !previewActiveRef.current) await apiFetch(`/api/books/${encodeURIComponent(bookId)}/edition`, { method: 'PUT', signal: controller.signal, body: JSON.stringify({ editionKey }) })
-      if (!previewActiveRef.current && !positionResult.position) positionResult = await apiFetch<{ position: ApiPosition | null }>(`/api/books/${encodeURIComponent(bookId)}/position?editionKey=${encodeURIComponent(editionKey)}`, { signal: controller.signal })
-      if (!active || requestId !== requestIdRef.current) return
-      restoredPositionRef.current = positionResult.position?.chapterId !== chapterId
-      const chapterPosition = positionResult.position?.chapterId === chapterId ? positionResult.position : null
-      // 末页入口仅在跨章时生效；刷新已有本章进度的页面必须恢复已保存位置。
-      if (chapterPosition !== null) previousChapterEndRef.current = null
-      const chapterAnchor = chapterPosition === null ? null : { paragraphIndex: chapterPosition.paragraphIndex, offset: chapterPosition.offset }
-      latestPositionRef.current = positionResult.position
-      positionVersionRef.current = positionResult.position?.version ?? -1
-      latestAnchorRef.current = chapterAnchor
-      paginationAnchorRef.current = chapterAnchor
-      cache.setContent(bookId, editionKey, chapterId, contentResult.content.content); setContent(contentResult.content.content); setContentWarning(contentResult.content.runtimeWarning ?? ''); setToc(tocResult.toc); setPosition(positionResult.position); setPositionLoaded(true); cache.setPosition(bookId, editionKey, positionResult.position); window.scrollTo({ top: 0, behavior: 'auto' })
+    const bodyRequest = snapshotRequest.then(() => apiFetch<{ content: { content: ApiContent; runtimeWarning?: string } }>(`${path}/chapters/${encodeURIComponent(chapterId)}${query}`, options)).then(({ content: result }) => {
+      if (!isCurrent()) return false
+      cache.setContent(bookId, editionKey, chapterId, result.content)
+      setContent(result.content)
+      setContentWarning(result.runtimeWarning ?? '')
+      return true
     }).catch((reason: unknown) => {
-      if (!active || requestId !== requestIdRef.current) return
+      if (!isCurrent()) return false
       const snapshot = cache.get(bookId, editionKey)
       if (snapshot !== undefined && !snapshot.toc.chapters.some((chapter) => chapter.chapterId === chapterId && chapter.isVolume !== true)) {
-        navigate('/books/' + encodeURIComponent(bookId) + '/read?editionKey=' + encodeURIComponent(editionKey), { replace: true, state: location.state })
+        navigate('/books/' + encodeURIComponent(bookId) + '/read' + query, { replace: true, state: location.state })
       } else setError(reason instanceof Error ? reason.message : '正文加载失败')
+      return false
     })
-      .finally(() => { if (active) settle() })
-    return () => { active = false; controller.abort(); refreshController.current?.abort(); requestIdRef.current += 1 }
+    void snapshotRequest.then(({ toc: currentToc }) => { if (isCurrent()) setToc(currentToc) }, () => undefined)
+
+    let syncingPosition = false
+    async function syncPosition() {
+      if (syncingPosition || !isCurrent()) return
+      syncingPosition = true
+      setPositionLoadError('')
+      try {
+        await navigation?.positions.flush(bookId, editionKey)
+        if (!isCurrent()) return
+        let { position: saved } = await apiFetch<{ position: ApiPosition | null }>(path + '/position' + query, options)
+        if (!await bodyRequest || !isCurrent()) return
+        if (editionKey.length > 0 && !previewActiveRef.current) {
+          await apiFetch(path + '/edition', { ...options, method: 'PUT', body: JSON.stringify({ editionKey }) })
+          if (!saved) ({ position: saved } = await apiFetch<{ position: ApiPosition | null }>(path + '/position' + query, options))
+        }
+        if (!isCurrent()) return
+        const chapterPosition = saved?.chapterId === chapterId ? saved : null
+        restoredPositionRef.current = movedBeforeRestoreRef.current || chapterPosition === null
+        if (chapterPosition !== null || movedBeforeRestoreRef.current) previousChapterEndRef.current = null
+        if (!movedBeforeRestoreRef.current) {
+          const anchor = chapterPosition === null ? null : { paragraphIndex: chapterPosition.paragraphIndex, offset: chapterPosition.offset }
+          latestAnchorRef.current = anchor
+          paginationAnchorRef.current = anchor
+        }
+        latestPositionRef.current = saved
+        positionVersionRef.current = saved?.version ?? -1
+        cache.setPosition(bookId, editionKey, saved)
+        setPosition(saved)
+        readyPositionRef.current = positionIdentity
+        setReadyPositionIdentity(positionIdentity)
+      } catch (reason) {
+        if (await bodyRequest && isCurrent()) setPositionLoadError(reason instanceof Error ? reason.message : '请重试')
+      } finally { syncingPosition = false }
+    }
+
+    retryPositionLoadRef.current = () => { void syncPosition() }
+    void Promise.all([bodyRequest, syncPosition()]).finally(() => { if (isCurrent()) settle() })
+    return () => {
+      controller.abort()
+      refreshController.current?.abort()
+      retryPositionLoadRef.current = null
+      requestIdRef.current += 1
+    }
   }, [bookId, chapterId, editionKey, retryNonce], ['content'])
 
   useEffect(() => () => { void navigation?.positions.flush(bookId, editionKey).catch(() => undefined) }, [navigation?.positions, bookId, editionKey, chapterId])
 
   async function persistPosition(input: { paragraphIndex: number; offset: number; version: number }, acceptPreview = false, immediate = acceptPreview): Promise<boolean> {
-    if (previewActiveRef.current && !acceptPreview || content === null || content.chapter.chapterId !== chapterId || navigation === null) return false
+    if (readyPositionRef.current !== positionIdentity || previewActiveRef.current && !acceptPreview || content === null || content.chapter.chapterId !== chapterId || navigation === null) return false
     const version = Math.max(input.version, positionVersionRef.current + 1)
     positionVersionRef.current = version
     const identity = positionIdentity
@@ -309,16 +354,18 @@ export function ReaderPage() {
 
   useEffect(() => {
     latestPositionRef.current = position
-    if (position?.chapterId !== chapterId) return
+    if (position?.chapterId !== chapterId || movedBeforeRestoreRef.current) return
     latestAnchorRef.current = { paragraphIndex: position.paragraphIndex, offset: position.offset }
     if (settings.readingMode === 'paged') paginationAnchorRef.current = latestAnchorRef.current
   }, [chapterId, position, settings.readingMode])
   useEffect(() => {
-    if (previewActive || content === null || content.chapter.chapterId !== chapterId || !positionLoaded || position?.chapterId === chapterId) return
-    void persistPosition({ paragraphIndex: 0, offset: 0, version: (position?.version ?? -1) + 1 })
+    if (previewActive || content === null || content.chapter.chapterId !== chapterId || !positionLoaded || (position?.chapterId === chapterId && !movedBeforeRestoreRef.current)) return
+    const anchor = latestAnchorRef.current ?? { paragraphIndex: 0, offset: 0 }
+    movedBeforeRestoreRef.current = false
+    void persistPosition({ ...anchor, version: (position?.version ?? -1) + 1 })
   }, [previewActive, bookId, chapterId, editionKey, content, positionLoaded, position?.chapterId, position?.version, liveToc?.revision])
   useEffect(() => {
-    if (settings.readingMode !== 'scroll' || content === null || content.chapter.chapterId !== chapterId || !positionLoaded) return
+    if (settings.readingMode !== 'scroll' || content === null || content.chapter.chapterId !== chapterId) return
     let timer: number | undefined
     const readAnchor = (): ReaderAnchor | undefined => {
       if (articleRef.current === null) return
@@ -338,7 +385,16 @@ export function ReaderPage() {
       const offset = current?.chapterId === chapterId ? current.offset : 0
       void persistPosition({ paragraphIndex: anchor.paragraphIndex, offset, version: (current?.version ?? -1) + 1 })
     }
-    const onScroll = () => { const anchor = readAnchor(); if (anchor !== undefined) latestAnchorRef.current = anchor; if (timer !== undefined) window.clearTimeout(timer); timer = window.setTimeout(() => { timer = undefined; persist() }, 500) }
+    const onScroll = () => {
+      const anchor = readAnchor()
+      if (anchor !== undefined) latestAnchorRef.current = anchor
+      if (!positionLoaded) {
+        if (window.scrollY > 0) movedBeforeRestoreRef.current = true
+        return
+      }
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = window.setTimeout(() => { timer = undefined; persist() }, 500)
+    }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => { window.removeEventListener('scroll', onScroll); if (timer !== undefined) window.clearTimeout(timer) }
   }, [previewActive, bookId, chapterId, editionKey, content, positionLoaded, liveToc?.revision, settings.readingMode])
@@ -381,7 +437,7 @@ export function ReaderPage() {
 
   useEffect(() => {
     const viewport = articleRef.current
-    if (settings.readingMode !== 'paged' || paginationError.length > 0 || content === null || content.chapter.chapterId !== chapterId || !positionLoaded || viewport === null) return
+    if (settings.readingMode !== 'paged' || paginationError.length > 0 || content === null || content.chapter.chapterId !== chapterId || viewport === null) return
     let active = true
     let attempts = 0
     let measuredWidth = 0
@@ -415,7 +471,7 @@ export function ReaderPage() {
       const layout = { pageWidth, pageCount }
       setPageLayout((current) => current.pageWidth === layout.pageWidth && current.pageCount === layout.pageCount ? current : layout)
       // 跨章回退在正文和位置加载后定位末页，避免被旧章节位置恢复覆盖。
-      const enteringPreviousEnd = previousChapterEndRef.current === chapterId
+      const enteringPreviousEnd = positionLoaded && previousChapterEndRef.current === chapterId
       const targetPage = enteringPreviousEnd ? pageCount - 1 : !measured || measuredWidth !== pageWidth
         ? pageIndexForAnchor(viewport, paginationAnchorRef.current ?? latestAnchorRef.current, layout)
         : clampPageIndex(Math.round(viewport.scrollLeft / pageWidth), pageCount)
@@ -473,6 +529,7 @@ export function ReaderPage() {
     if (viewport === null || pageLayout.pageWidth <= 0 || pageLayout.pageCount <= 0) return
     const nextPage = clampPageIndex(targetPage, pageLayout.pageCount)
     if (nextPage === pageIndex) return
+    if (!positionLoaded) movedBeforeRestoreRef.current = true
     viewport.scrollTo({ left: nextPage * pageLayout.pageWidth, top: 0, behavior: 'auto' })
     setPageIndex(nextPage)
     const anchor = anchorFromViewport(viewport)
@@ -775,6 +832,7 @@ export function ReaderPage() {
     </AnimatedDialog>
     {paged && paginationError.length > 0 ? <div className="reader-pagination-error" role="alert"><DismissibleMessage onDismiss={() => setPaginationError('')} className="error">{paginationError}</DismissibleMessage><div className="actions"><Button variant="secondary" size="sm" type="button" onClick={() => { setPaginationError(''); setPageLayout({ pageWidth: 0, pageCount: 0 }); setPageIndex(0) }}>重试分页</Button><Button variant="secondary" size="sm" type="button" onClick={() => void switchToScroll()}>切换滚动阅读</Button></div></div> : null}
     {refreshError.length > 0 ? <DismissibleMessage onDismiss={() => setRefreshError('')} className="error reader-position-error" role="alert">{refreshError}<button className="text-button" disabled={refreshing} onClick={() => void refreshChapter()}>重试刷新</button></DismissibleMessage> : null}
+    {positionLoadError.length > 0 ? <DismissibleMessage onDismiss={() => setPositionLoadError('')} className="error reader-position-error" role="alert">阅读进度同步失败：{positionLoadError}<button className="text-button" type="button" onClick={() => { if (retryPositionLoadRef.current) retryPositionLoadRef.current(); else retryContent() }}>重试</button></DismissibleMessage> : null}
     {positionError.length > 0 ? <DismissibleMessage onDismiss={() => setPositionError('')} className="error reader-position-error" role="alert">{positionError}<button className="text-button" type="button" onClick={() => void navigation?.positions.retry(bookId, editionKey).then((result) => { if (result !== undefined) { setPosition(result); setPositionError('') } }, (reason: unknown) => setPositionError(reason instanceof Error ? reason.message : '阅读位置保存失败'))}>重试</button></DismissibleMessage> : null}
     {controlsVisible && !bodyFailed ? <div className="reader-controls-backdrop" aria-hidden="true" onClick={() => setControlsVisible(false)} onWheel={(event) => event.preventDefault()} onTouchMove={(event) => event.preventDefault()} /> : null}
     <div className="reader-bottom-bar" data-visible={showControls} inert={!showControls}>
