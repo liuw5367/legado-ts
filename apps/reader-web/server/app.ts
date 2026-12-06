@@ -239,6 +239,17 @@ app.post('/api/source-management/import-history/:batchId/undo', async (context) 
   try { return context.json(await dependencies.repository.undoImport(context.get('userId'), batchId.data, body)) } catch (error) { return handleError(context, error) }
 })
 
+app.delete('/api/settings/chapter-cache', async (context) => {
+  const rejected = await requireUser(context)
+  if (rejected !== undefined) return rejected
+  try {
+    await dependencies.repository.clearChapterCache(context.get('userId'))
+    return context.json({ ok: true })
+  } catch (error) {
+    return handleError(context, error)
+  }
+})
+
 app.get('/api/settings', async (context) => {
   const rejected = await requireUser(context)
   if (rejected !== undefined) return rejected

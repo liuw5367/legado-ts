@@ -11,6 +11,7 @@ export function publishPageMutation(mutation: PageMutation) {
 /** 列表查询不使数据失效；发现打开书籍可能创建 edition，按成功写入处理。 */
 export function mutationDomains(path: string, method: string): string[] {
   if (method === 'GET' || method === 'HEAD') return []
+  if (method === 'DELETE' && path === '/api/settings/chapter-cache') return ['content']
   const parts = path.split('?')[0]!.split('/').filter(Boolean)
   if (parts[1] === 'source-management' && (parts[2] === 'query' || parts[2] === 'import-preview' || parts.at(-1) === 'undo-preview')) return []
   if (parts[1] === 'source-management' || parts[1] === 'sources') return ['sources', 'discovery', 'bookshelf', 'reading-history', 'books', 'content']

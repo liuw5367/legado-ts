@@ -39,6 +39,10 @@ export class BookCache {
     this.requests.get(editionKey)?.controller.abort()
     this.requests.delete(editionKey); this.snapshots.delete(editionKey); this.notify()
   }
+  invalidateContent() {
+    this.currentContent = undefined
+    this.notify()
+  }
   getContent(bookId: string, editionKey: string, chapterId: string) {
     const cached = this.currentContent
     return bookId === this.bookId && cached?.editionKey === editionKey && cached.chapterId === chapterId ? cached.content : undefined

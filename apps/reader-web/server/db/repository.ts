@@ -183,6 +183,7 @@ export interface ReaderRepository {
   getTocChapterCount(userId: string, bookId: string, editionKey: string): Promise<number | null>
   getToc(userId: string, bookId: string, editionKey: string): Promise<StoredToc | null>
   saveToc(userId: string, toc: Omit<StoredToc, 'updatedAt'>): Promise<StoredToc>
+  clearChapterCache(userId: string): Promise<void>
   getContent(userId: string, editionKey: string, tocRevision: string, chapterId: string): Promise<StoredContent | null>
   saveContent(userId: string, content: Omit<StoredContent, 'updatedAt'>): Promise<StoredContent>
   getPosition(userId: string, bookId: string, editionKey?: string): Promise<StoredPosition | null>
@@ -1177,6 +1178,12 @@ export class PostgresReaderRepository implements ReaderRepository {
     })
   }
 
+  public async clearChapterCache(userId: string): Promise<void> {
+    await withUser(userId, async (transaction) => {
+      await transaction.delete(chapterContents).where(eq(chapterContents.userId, userId))
+    })
+  }
+
   public async getContent(userId: string, editionKey: string, tocRevision: string, chapterId: string): Promise<StoredContent | null> {
     return withUser(userId, async (transaction) => {
       const [row] = await transaction.select().from(chapterContents).where(and(eq(chapterContents.userId, userId), eq(chapterContents.editionKey, editionKey), eq(chapterContents.tocRevision, tocRevision), eq(chapterContents.chapterId, chapterId))).limit(1)
@@ -1728,6 +1735,12 @@ export class MemoryReaderRepository implements ReaderRepository {
   public async getTocChapterCount(userId: string, bookId: string, editionKey: string): Promise<number | null> { const toc = this.tocs.get(`${userId}:${bookId}:${editionKey}`); return toc === undefined ? null : toc.chapters.filter((chapter) => chapter.isVolume !== true).length }
   public async getToc(userId: string, bookId: string, editionKey: string): Promise<StoredToc | null> { return this.tocs.get(`${userId}:${bookId}:${editionKey}`) ?? null }
   public async saveToc(userId: string, toc: Omit<StoredToc, 'updatedAt'>): Promise<StoredToc> { const value = { ...toc, userId, updatedAt: new Date().toISOString() }; this.tocs.set(`${userId}:${toc.bookId}:${toc.editionKey}`, value); if ((await this.getBook(userId, toc.bookId))?.activeEditionKey === toc.editionKey) this.writeReadingState(userId, toc.bookId, toc.editionKey); return value }
+  public async clearChapterCache(userId: string): Promise<void> {
+    for (const [key, content] of this.contents) {
+      if (content.userId === userId) this.contents.delete(key)
+    }
+  }
+
   public async getContent(userId: string, editionKey: string, tocRevision: string, chapterId: string): Promise<StoredContent | null> { return this.contents.get(`${userId}:${editionKey}:${tocRevision}:${chapterId}`) ?? null }
   public async saveContent(userId: string, content: Omit<StoredContent, 'updatedAt'>): Promise<StoredContent> { const value = { ...content, userId, updatedAt: new Date().toISOString() }; this.contents.set(`${userId}:${content.editionKey}:${content.tocRevision}:${content.chapterId}`, value); return value }
   public async getPosition(userId: string, bookId: string, editionKey?: string): Promise<StoredPosition | null> { const position = this.positions.get(`${userId}:${bookId}`); return position && (editionKey === undefined || position.editionKey === editionKey) ? position : null }

@@ -104,25 +104,34 @@ test('封面 API 通过真实认证与路由写入，仅修改当前账号的用
   assert.equal((await memory.getBook(userId, created.book.id))?.customCoverUrl, undefined)
 })
 
-test('截断的目录和正文在接口响应里带 runtimeWarning', async (t) => {
+test('正文缓存按账号清除，保留目录及进度并在下次打开时重新抓取', async (t) => {
   const { MemoryReaderRepository, PostgresReaderRepository } = await import('../server/db/repository.ts')
   const { importBatch, sourceDefinition } = await import('./fixtures/import-history.ts')
   const { chapterIdFor } = await import('../server/runtime/reader-runtime.ts')
   const memory = new MemoryReaderRepository()
   const userId = '11111111-1111-4111-8111-111111111111'
-  await importBatch(memory, userId, sourceDefinition())
+  await importBatch(memory, userId, { ...sourceDefinition(), ruleContent: { content: 'main@text' } })
   const source = (await memory.listSourcesForUser(userId))[0]!
   const metadata = { sourceId: source.sourceId, bookUrl: 'https://history.example/book', name: '截断测试书', author: '作者', rawFields: {}, traceRef: 'truncated-api', emptyFields: [], fieldErrors: {} }
   const created = await memory.createBook(userId, { candidate: { sourceId: source.sourceId, sourceFingerprint: source.fingerprint, candidate: metadata }, metadata, sourceFingerprint: source.fingerprint, editionKey: 'edition-truncated-api' })
-  const chapter = { sourceId: source.sourceId, bookUrl: created.edition.bookUrl, chapterUrl: 'https://history.example/chapter-1', index: 0, title: '第一章', rawFields: {}, traceRef: '' }
+  const chapter = { sourceId: source.sourceId, bookUrl: created.edition.bookUrl, chapterUrl: 'https://8.8.8.8/chapter-1', index: 0, title: '第一章', rawFields: {}, traceRef: '' }
   const chapterId = chapterIdFor(chapter)
   await memory.saveToc(userId, { userId, bookId: created.book.id, editionKey: created.edition.editionKey, sourceFingerprint: source.fingerprint, revision: 'r-truncated-api', chapters: [chapter], bookPatch: { lastCheckTime: Date.now(), totalChapterNum: 1 }, truncated: true })
-  await memory.saveContent(userId, { userId, bookId: created.book.id, editionKey: created.edition.editionKey, chapterId, tocRevision: 'r-truncated-api', sourceFingerprint: source.fingerprint, content: { chapter: { sourceId: source.sourceId, bookUrl: created.edition.bookUrl, chapterUrl: chapter.chapterUrl, index: 0 }, contentType: 'text', raw: '截断正文', cleaned: '截断正文', pages: ['截断正文'], resources: [], truncated: true } })
-  for (const method of ['getEdition', 'getSourceForUser', 'getEditionSource', 'getContentDisplay', 'listSourceSummaries', 'getTocSummary', 'getToc', 'getChapterContext', 'getContent'] as const) t.mock.method(PostgresReaderRepository.prototype, method, memory[method].bind(memory))
+  const cached = await memory.saveContent(userId, { userId, bookId: created.book.id, editionKey: created.edition.editionKey, chapterId, tocRevision: 'r-truncated-api', sourceFingerprint: source.fingerprint, content: { chapter: { sourceId: source.sourceId, bookUrl: created.edition.bookUrl, chapterUrl: chapter.chapterUrl, index: 0 }, contentType: 'text', raw: '截断正文', cleaned: '截断正文', pages: ['截断正文'], resources: [], truncated: true } })
+  await memory.saveContent('other-user', cached)
+  const savedPosition = await memory.savePosition(userId, { userId, bookId: created.book.id, editionKey: cached.editionKey, chapterId, chapterUrl: chapter.chapterUrl, chapterIndex: 0, title: chapter.title, tocRevision: cached.tocRevision, paragraphIndex: 0, offset: 0, version: 1 })
+  for (const method of ['getEdition', 'getSourceForUser', 'getEditionSource', 'getContentDisplay', 'listSourceSummaries', 'getTocSummary', 'getToc', 'getChapterContext', 'getContent', 'saveContent', 'clearChapterCache', 'acquireSourceRuntimeLease', 'saveSourceRuntimeState', 'releaseSourceRuntimeLease'] as const) t.mock.method(PostgresReaderRepository.prototype, method, memory[method].bind(memory))
   const previousUrl = process.env.SUPABASE_URL; const previousKey = process.env.SUPABASE_PUBLISHABLE_KEY
   process.env.SUPABASE_URL = 'https://auth.example.test'; process.env.SUPABASE_PUBLISHABLE_KEY = 'fixture-key'
   t.after(() => { if (previousUrl === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = previousUrl; if (previousKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY; else process.env.SUPABASE_PUBLISHABLE_KEY = previousKey })
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, input?: RequestInit) => new Response(JSON.stringify({ id: new Headers(input?.headers).get('authorization') === 'Bearer fixture-other' ? 'other-user' : userId }), { headers: { 'Content-Type': 'application/json' } }))
+  let chapterFetches = 0
+  t.mock.method(globalThis, 'fetch', async (url: unknown, input?: RequestInit) => {
+    if (String(url) === chapter.chapterUrl) {
+      chapterFetches++
+      return new Response('<main>重新抓取的正文</main>', { headers: { 'Content-Type': 'text/html' } })
+    }
+    return new Response(JSON.stringify({ id: new Headers(input?.headers).get('authorization') === 'Bearer fixture-other' ? 'other-user' : userId }), { headers: { 'Content-Type': 'application/json' } })
+  })
   const headers = { Authorization: 'Bearer fixture-owner' }
   const toc = await app.request('http://localhost/api/books/' + created.book.id + '/toc?editionKey=' + encodeURIComponent(created.edition.editionKey), { headers })
   assert.equal(toc.status, 200)
@@ -130,9 +139,30 @@ test('截断的目录和正文在接口响应里带 runtimeWarning', async (t) =
   assert.match(tocBody.runtimeWarning ?? '', /截断/u)
   assert.deepEqual(Object.keys(tocBody).sort(), ['bookId', 'chapters', 'editionKey', 'revision', 'runtimeWarning', 'sourceFingerprint'])
   assert.deepEqual(tocBody.chapters, [{ chapterId, chapterUrl: chapter.chapterUrl, index: 0, title: '第一章' }])
-  const content = await app.request('http://localhost/api/books/' + created.book.id + '/chapters/' + chapterId + '?editionKey=' + encodeURIComponent(created.edition.editionKey), { headers })
+  const chapterPath = '/api/books/' + created.book.id + '/chapters/' + chapterId + '?editionKey=' + encodeURIComponent(created.edition.editionKey)
+  const content = await app.request(chapterPath, { headers })
   assert.equal(content.status, 200)
   assert.match(((await content.json()) as { content: { runtimeWarning?: string } }).content.runtimeWarning ?? '', /截断/u)
+  assert.equal(chapterFetches, 0)
+
+  const cachePath = '/api/settings/chapter-cache'
+  assert.equal((await app.request(cachePath, { method: 'DELETE' })).status, 401)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await app.request(cachePath, { method: 'DELETE', headers })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true })
+  }
+  assert.equal(await memory.getContent(userId, cached.editionKey, cached.tocRevision, chapterId), null)
+  assert.equal((await memory.getContent('other-user', cached.editionKey, cached.tocRevision, chapterId))?.content.cleaned, '截断正文')
+  assert.equal((await memory.getToc(userId, created.book.id, cached.editionKey))?.revision, cached.tocRevision)
+  assert.deepEqual(await memory.getPosition(userId, created.book.id), savedPosition)
+
+  const reopened = await app.request(chapterPath, { headers })
+  const reopenedBody = await reopened.json()
+  assert.equal(reopened.status, 200, JSON.stringify(reopenedBody))
+  assert.equal(reopenedBody.content.content.cleaned, '重新抓取的正文')
+  assert.equal(chapterFetches, 1)
+  assert.equal((await memory.getContent(userId, cached.editionKey, cached.tocRevision, chapterId))?.content.cleaned, '重新抓取的正文')
 })
 
 
