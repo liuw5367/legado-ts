@@ -388,6 +388,20 @@ test('正文清理失败提示规则错误，旧缓存选择器错误不再断�
   assert.equal(legacy.runtimeWarning?.includes('已截断'), false)
 })
 
+test('目录读取失败包含脱敏后的具体原因', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url: URL | string) => fixtureResponse(url))
+  const { repository, runtime, run } = await setup()
+  await runtime.runSearchBatch('user-a', run.id)
+  const { book, edition } = await runtime.createBookFromSearch('user-a', run.id, 0)
+  const source = await repository.getSourceForUser('user-a', edition.sourceId)
+  assert.ok(source)
+  t.mock.method(repository, 'getSourceForUser', async () => ({
+    ...source, normalizedSource: { ...source.normalizedSource, ruleToc: { chapterList: 'article', chapterName: 'h2@text', chapterUrl: 'a@href' } },
+  }))
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('fixture network failure https://example.test/?token=private-token') })
+  await assert.rejects(runtime.getOrLoadToc('user-a', book.id, edition.editionKey, true), { message: '目录读取失败：书源请求失败' })
+})
+
 test('缓存中的截断目录再次读取时仍返回截断提示', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url: URL | string) => fixtureResponse(url))
   const { repository, runtime, run } = await setup()

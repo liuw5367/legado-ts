@@ -36,9 +36,6 @@ function sourceEntryKey(sourceId: string, sourceFingerprint: string, bookUrl: st
 }
 
 export function BookSourcesPage() {
-  const [choosingChapter, setChoosingChapter] = useState(false)
-  const [chapterFilter, setChapterFilter] = useState('')
-  const [switchError, setSwitchError] = useState('')
   const navigation = usePageNavigation()
   const { bookId = '' } = useParams()
   const navigate = useNavigate()
@@ -61,6 +58,9 @@ export function BookSourcesPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [refreshingSourceId, setRefreshingSourceId] = useState<string | null>(null)
   const [refreshedTitles, setRefreshedTitles] = useState<Record<string, string>>({})
+  const [choosingChapter, setChoosingChapter] = useState(false)
+  const [chapterFilter, setChapterFilter] = useState('')
+  const [switchError, setSwitchError] = useState('')
   const listOrderRef = useRef<{ domains: string[]; versions: Map<string, string[]> } | null>(null)
   const loadedDomains = useRef(new Set<string>())
   const targetedSourceRef = useRef<string | null>(null)

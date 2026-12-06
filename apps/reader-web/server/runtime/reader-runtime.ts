@@ -429,7 +429,9 @@ async function getOrLoadToc(repository: ReaderRepository, userId: string, bookId
     const result = await session.run((ports) => loadTableOfContents(ports, { source: source.normalizedSource, book: edition.metadata, refresh, maxPages: 200 }))
     if (result.value === null) {
       const summary = diagnosticsMessage(result.status, '目录读取失败')
-      const diagnostic = result.diagnostics.at(-1)?.message.trim()
+      // 请求或规则失败也可能追加「目录为空」，优先报告导致失败的诊断。
+      const cause = result.diagnostics.find((item) => item.code === 'request-failed' || item.code === 'rule-failed' || item.code === 'capability-missing')
+      const diagnostic = (cause ?? result.diagnostics.at(-1))?.message.trim()
       throw new ReaderRuntimeError('source-failed', diagnostic ? `${summary}：${sourceStateFailureReason(diagnostic)}` : summary)
     }
     const chapters = result.value.items
