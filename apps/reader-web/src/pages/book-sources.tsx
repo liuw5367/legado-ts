@@ -18,11 +18,12 @@ import { PrecisionToggle } from '../components/precision-toggle.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Input } from '../components/ui/input.tsx'
 import { Sheet } from '../components/ui/sheet.tsx'
-import { apiFetch, type ApiTocChapter, type ApiEdition, type ApiPosition } from '../lib/api.ts'
+import { apiFetch, type ApiToc, type ApiTocChapter, type ApiEdition, type ApiPosition } from '../lib/api.ts'
 import { useBookCache } from '../lib/book-cache-context.tsx'
 import { loadBookSnapshot } from '../lib/book-cache.ts'
 import { pageReturnState, readingEntryState } from '../lib/page-navigation.ts'
 import { useBookSearch } from '../lib/use-book-search.ts'
+import { normalizeChapterText } from '../lib/reader-interactions.ts'
 import { fallbackChapterForPosition } from '../lib/source-position.ts'
 import { groupBookSourcesByDomain } from '../lib/book-source-groups.ts'
 import { formatSourceRuleDateTime } from '../lib/time-format.ts'
@@ -35,6 +36,9 @@ function sourceEntryKey(sourceId: string, sourceFingerprint: string, bookUrl: st
 }
 
 export function BookSourcesPage() {
+  const [choosingChapter, setChoosingChapter] = useState(false)
+  const [chapterFilter, setChapterFilter] = useState('')
+  const [switchError, setSwitchError] = useState('')
   const navigation = usePageNavigation()
   const { bookId = '' } = useParams()
   const navigate = useNavigate()
@@ -201,7 +205,8 @@ export function BookSourcesPage() {
       } else {
         const mapped = await mapSourcePosition(bookId, currentEditionKey, cache, targetChapters, signal)
         if (mapped.target === undefined) throw new Error('目标来源目录中没有可阅读的章节')
-        setPendingSwitch({ key, editionKey, target: mapped.target, targetRevision: targetSnapshot.toc.revision, currentTitle: mapped.currentTitle, matched: mapped.matched, targetPosition: mapped.targetPosition })
+        setChoosingChapter(false); setChapterFilter(''); setSwitchError('')
+        setPendingSwitch({ key, editionKey, target: mapped.target, chapters: targetChapters, currentTitle: mapped.currentTitle, match: mapped.match })
       }
     } catch (reason) { if (!signal?.aborted) setError(reason instanceof Error ? reason.message : '来源加载失败') }
     finally { if (!signal?.aborted) setOpening(null) }
@@ -227,17 +232,34 @@ export function BookSourcesPage() {
     const pending = pendingSwitch
     if (pending === null || opening !== null) return
     const signal = controllerRef.current?.signal
-    setOpening(pending.key); setError('')
+    setOpening(pending.key); setSwitchError('')
     try {
       await navigation?.positions.flush(bookId)
       const query = '?editionKey=' + encodeURIComponent(pending.editionKey)
-      const saved = await apiFetch<{ position: ApiPosition } | { position: null }>('/api' + prefix + '/position', { method: 'POST', signal: signal ?? null, body: JSON.stringify({ editionKey: pending.editionKey, chapterId: pending.target.chapterId, chapterUrl: pending.target.chapterUrl, chapterIndex: pending.target.index, title: pending.target.title, tocRevision: pending.targetRevision, paragraphIndex: 0, offset: 0, version: (pending.targetPosition?.version ?? -1) + 1 }) })
+      const options = { signal: signal ?? null }
+      const [{ toc }, { position: current }] = await Promise.all([
+        apiFetch<{ toc: ApiToc }>('/api' + prefix + '/toc' + query, options),
+        apiFetch<{ position: ApiPosition | null }>('/api' + prefix + '/position', options),
+      ])
+      if (signal?.aborted) return
+      const chapters = toc.chapters.filter((chapter) => chapter.isVolume !== true)
+      const target = chapters.find((chapter) => chapter.chapterId === pending.target?.chapterId && chapter.chapterUrl === pending.target.chapterUrl)
+      if (!target) {
+        setPendingSwitch({ ...pending, chapters, target: undefined, match: 'manual' })
+        setChoosingChapter(true)
+        setChapterFilter('')
+        setSwitchError(chapters.length ? '目标章节已变化，请重新选择。' : '目标来源目录中没有可阅读的章节。')
+        return
+      }
+      const version = (current?.version ?? -1) + 1
+      const saved = await apiFetch<{ position: ApiPosition | null }>('/api' + prefix + '/position', { ...options, method: 'POST', body: JSON.stringify({ editionKey: pending.editionKey, chapterId: target.chapterId, chapterUrl: target.chapterUrl, chapterIndex: target.index, title: target.title, tocRevision: toc.revision, paragraphIndex: 0, offset: 0, version }) })
       if (signal?.aborted) return
       const position = saved.position
+      if (!position || position.editionKey !== pending.editionKey || position.chapterId !== target.chapterId || position.version < version) throw new Error('阅读进度已变化，请重试切换。')
       cache.setPosition(bookId, pending.editionKey, position)
       setPendingSwitch(null)
-      navigate(prefix + '/read/' + encodeURIComponent(pending.target.chapterId) + query, { state: readingEntryState(location) })
-    } catch (reason) { if (!signal?.aborted) setError(reason instanceof Error ? reason.message : '切换书源失败') }
+      navigate(prefix + '/read/' + encodeURIComponent(target.chapterId) + query, { state: readingEntryState(location) })
+    } catch (reason) { if (!signal?.aborted) setSwitchError(reason instanceof Error ? reason.message : '切换书源失败') }
     finally { if (!signal?.aborted) setOpening(null) }
   }
 
@@ -363,7 +385,28 @@ export function BookSourcesPage() {
     </>}
     {failedSources.length > 0 ? <FailedSearchSources key={searchId} sources={failedSources} onDisabled={() => refreshSourceLists(controllerRef.current?.signal)} /> : null}
     {itemSearchError.length > 0 ? <FloatingMessage message={itemSearchError} actionLabel="重试" onAction={() => { const sourceId = targetedSourceRef.current; if (sourceId !== null) void searchThisBookWithSource(sourceId) }} onDismiss={() => setItemSearchError('')} /> : null}
-    <Sheet open={pendingSwitch !== null} onOpenChange={(open) => { if (!open) setPendingSwitch(null) }} title="确认切换书源"><div className="source-switch-confirm">{pendingSwitch === null ? null : <><p>将切换到“{pendingSwitch.target.title}”。{pendingSwitch.matched ? `已按“${pendingSwitch.currentTitle}”匹配。` : '没有找到同名章节，将按章节序号定位。'}</p><div className="actions"><Button type="button" onClick={() => void confirmSwitch()} disabled={opening !== null}>确认切换</Button><Button type="button" variant="secondary" onClick={() => setPendingSwitch(null)}>取消</Button></div></>}</div></Sheet>
+    <Sheet open={pendingSwitch !== null} onOpenChange={(open) => { if (!open && opening === null) setPendingSwitch(null) }} title="确认切换书源">
+      {pendingSwitch && <div className="source-switch-confirm">
+        {pendingSwitch.target && <p>将切换到“{pendingSwitch.target.title}”。{pendingSwitch.match === 'title' ? `已按“${pendingSwitch.currentTitle}”匹配。` : pendingSwitch.match === 'ambiguous' ? '找到多个同名章节，建议按章节序号核对。' : pendingSwitch.match === 'index' ? '没有找到同名章节，建议按章节序号定位。' : '已手动选择章节。'}</p>}
+        {switchError && <p className="error" role="alert">{switchError}</p>}
+        {choosingChapter ? <>
+          <Input aria-label="筛选目标章节" placeholder="筛选目标章节" value={chapterFilter} disabled={opening !== null} onChange={(event) => setChapterFilter(event.target.value)} />
+          <div className="reader-toc-list">
+            {pendingSwitch.chapters.filter((chapter) => normalizeChapterText(chapter.title).includes(normalizeChapterText(chapterFilter))).map((chapter) =>
+              <button key={chapter.chapterId} className="reader-toc-row" type="button" disabled={opening !== null} onClick={() => {
+                setPendingSwitch({ ...pendingSwitch, target: chapter, match: 'manual' })
+                setChoosingChapter(false)
+                setSwitchError('')
+              }}><span className="toc-index">{chapter.index + 1}</span><span>{chapter.title}</span></button>)}
+          </div>
+          {!pendingSwitch.chapters.some((chapter) => normalizeChapterText(chapter.title).includes(normalizeChapterText(chapterFilter))) && <p role="status">没有匹配的章节</p>}
+        </> : <Button type="button" variant="secondary" disabled={opening !== null} onClick={() => { setChapterFilter(''); setChoosingChapter(true) }}>选择其他章节</Button>}
+        <div className="actions">
+          <Button type="button" onClick={() => void confirmSwitch()} disabled={opening !== null || pendingSwitch.target === undefined || choosingChapter}>确认切换</Button>
+          <Button type="button" variant="secondary" disabled={opening !== null} onClick={() => setPendingSwitch(null)}>取消</Button>
+        </div>
+      </div>}
+    </Sheet>
     <Link className="sr-only" to={fallback}>本书目录</Link>
   </section>
 }
@@ -372,9 +415,10 @@ function SourceChapterLoading() {
   return <LoaderCircle className="book-refresh-spinner" role="status" aria-label="正在刷新章节" />
 }
 
-interface PendingSourceSwitch { key: string; editionKey: string; target: ApiTocChapter; targetRevision: string; currentTitle: string | undefined; matched: boolean; targetPosition: ApiPosition | null }
+type ChapterMatch = 'title' | 'ambiguous' | 'index' | 'manual'
+interface PendingSourceSwitch { key: string; editionKey: string; target: ApiTocChapter | undefined; chapters: ApiTocChapter[]; currentTitle: string | undefined; match: ChapterMatch }
 
-async function mapSourcePosition(bookId: string, currentEditionKey: string, cache: ReturnType<typeof useBookCache>, targetChapters: ApiTocChapter[], signal?: AbortSignal): Promise<{ target: ApiTocChapter | undefined; currentTitle: string | undefined; matched: boolean; targetPosition: ApiPosition | null }> {
+async function mapSourcePosition(bookId: string, currentEditionKey: string, cache: ReturnType<typeof useBookCache>, targetChapters: ApiTocChapter[], signal?: AbortSignal): Promise<{ target: ApiTocChapter | undefined; currentTitle: string | undefined; match: ChapterMatch }> {
   const [currentSnapshot, currentPosition] = await Promise.all([
     loadBookSnapshot(cache, bookId, currentEditionKey),
     apiFetch<{ position: ApiPosition | null }>('/api/books/' + encodeURIComponent(bookId) + '/position', signal === undefined ? {} : { signal }),
@@ -382,10 +426,10 @@ async function mapSourcePosition(bookId: string, currentEditionKey: string, cach
   const currentChapter = currentSnapshot.toc.chapters.find((chapter) => chapter.isVolume !== true && chapter.chapterId === currentPosition.position?.chapterId)
   const currentTitle = currentChapter?.title ?? currentPosition.position?.title
   const normalizedTitle = currentTitle === undefined ? '' : normalizeChapterTitle(currentTitle)
-  const matchedChapter = normalizedTitle.length === 0 ? undefined : targetChapters.find((chapter) => normalizeChapterTitle(chapter.title) === normalizedTitle)
+  const matches = normalizedTitle.length === 0 ? [] : targetChapters.filter((chapter) => normalizeChapterTitle(chapter.title) === normalizedTitle)
   const fallbackIndex = currentChapter?.index ?? currentPosition.position?.chapterIndex ?? 0
-  const target = matchedChapter ?? fallbackChapterForPosition(targetChapters, fallbackIndex)
-  return { target, currentTitle, matched: matchedChapter !== undefined, targetPosition: currentPosition.position }
+  const target = matches.length === 1 ? matches[0] : fallbackChapterForPosition(matches.length ? matches : targetChapters, fallbackIndex)
+  return { target, currentTitle, match: matches.length === 1 ? 'title' : matches.length > 1 ? 'ambiguous' : 'index' }
 }
 
 function normalizeChapterTitle(value: string): string { return value.normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') }
