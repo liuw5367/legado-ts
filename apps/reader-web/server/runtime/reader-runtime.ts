@@ -427,7 +427,11 @@ async function getOrLoadToc(repository: ReaderRepository, userId: string, bookId
   }
   return withPersistentSourceSession(repository, userId, source, async (session) => {
     const result = await session.run((ports) => loadTableOfContents(ports, { source: source.normalizedSource, book: edition.metadata, refresh, maxPages: 200 }))
-    if (result.value === null) throw new ReaderRuntimeError('source-failed', diagnosticsMessage(result.status, '目录读取失败'))
+    if (result.value === null) {
+      const summary = diagnosticsMessage(result.status, '目录读取失败')
+      const diagnostic = result.diagnostics.at(-1)?.message.trim()
+      throw new ReaderRuntimeError('source-failed', diagnostic ? `${summary}：${sourceStateFailureReason(diagnostic)}` : summary)
+    }
     const chapters = result.value.items
     const revision = digest(JSON.stringify(chapters))
     const bookAfter = result.value.bookAfter

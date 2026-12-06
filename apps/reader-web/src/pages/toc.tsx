@@ -16,7 +16,6 @@ import { Input } from '../components/ui/input.tsx'
 import { Select } from '../components/ui/select.tsx'
 import { apiFetch, type ApiTocChapter, type ApiPosition, type ApiToc } from '../lib/api.ts'
 import { useBookCache } from '../lib/book-cache-context.tsx'
-import { loadBookSnapshot } from '../lib/book-cache.ts'
 import { isCurrentToc } from '../lib/reader-interactions.ts'
 
 export function TocPage() {
@@ -38,6 +37,7 @@ export function TocPage() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const [detailsError, setDetailsError] = useState('')
   const [warning, setWarning] = useState('')
   const requestIdRef = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -48,22 +48,53 @@ export function TocPage() {
     return () => { requestIdRef.current += 1 }
   }, [bookId, editionKey], ['books', 'sources', `book:${bookId}`])
 
-  async function load(refresh: boolean, requestId = requestIdRef.current) {
+  async function load(refresh: boolean, requestId = ++requestIdRef.current) {
     if (refresh) setRefreshing(true); else setLoading(true)
     setError('')
-    setWarning('')
-    try {
-      const cachedPosition = cache.getPosition(bookId, editionKey)
-      const [snapshot, positionResult, options] = await Promise.all([
-        loadBookSnapshot(cache, bookId, editionKey, refresh),
-        cachedPosition === undefined ? apiFetch<{ position: ApiPosition | null }>('/api/books/' + encodeURIComponent(bookId) + '/position?editionKey=' + encodeURIComponent(editionKey)) : Promise.resolve({ position: cachedPosition }),
-        cache.loadEditionOptions(bookId, refresh),
-      ])
-      if (requestId !== requestIdRef.current) return
-      cache.setPosition(bookId, editionKey, positionResult.position)
-      setToc(snapshot.toc); setBook(snapshot.info.book); setEditions(options); setPosition(positionResult.position); setWarning(snapshot.toc.runtimeWarning ?? '')
-    } catch (reason) { if (requestId === requestIdRef.current) setError(reason instanceof Error ? reason.message : '目录加载失败') }
-    finally { if (requestId === requestIdRef.current) { setLoading(false); setRefreshing(false) } }
+    setDetailsError('')
+    const path = '/api/books/' + encodeURIComponent(bookId)
+    const query = '?editionKey=' + encodeURIComponent(editionKey)
+    const snapshot = refresh ? undefined : cache.get(bookId, editionKey)
+    const directory = snapshot === undefined
+      ? apiFetch<{ toc: ApiToc }>(path + '/toc' + query + (refresh ? '&refresh=true' : '')).then((result) => result.toc)
+      : Promise.resolve(snapshot.toc)
+    const info = snapshot === undefined ? apiFetch<BookReadingInfo>(path + '/reading-info' + query) : Promise.resolve(snapshot.info)
+    const cachedPosition = cache.getPosition(bookId, editionKey)
+    const reading = cachedPosition === undefined
+      ? apiFetch<{ position: ApiPosition | null }>(path + '/position' + query)
+      : Promise.resolve({ position: cachedPosition })
+    const details = <T,>(label: string, request: Promise<T>, apply: (value: T) => void) =>
+      request.then((value) => {
+        if (requestId === requestIdRef.current) apply(value)
+      }, (reason: unknown) => {
+        if (requestId === requestIdRef.current) {
+          setDetailsError((current) => [current, `${label}：${reason instanceof Error ? reason.message : '请重试'}`].filter(Boolean).join('；'))
+        }
+      })
+
+    await Promise.all([
+      directory.then((value) => {
+        if (requestId !== requestIdRef.current) return
+        setToc(value)
+        setWarning(value.runtimeWarning ?? '')
+      }, (reason: unknown) => {
+        if (requestId !== requestIdRef.current) return
+        const label = refresh ? '刷新目录失败' : '目录加载失败'
+        setError(reason instanceof Error ? `${label}：${reason.message}` : label)
+      }).finally(() => {
+        if (requestId === requestIdRef.current) { setLoading(false); setRefreshing(false) }
+      }),
+      details('书籍信息加载失败', info, (value) => setBook(value.book)),
+      details('阅读进度加载失败', reading, (result) => {
+        cache.setPosition(bookId, editionKey, result.position)
+        setPosition(result.position)
+      }),
+      details('来源列表加载失败', cache.loadEditionOptions(bookId, refresh), setEditions),
+      Promise.all([directory, info]).then(([nextToc, nextInfo]) => {
+        if (requestId !== requestIdRef.current || snapshot !== undefined) return
+        return cache.load(bookId, editionKey, async () => ({ toc: nextToc, info: nextInfo }), true)
+      }).catch(() => undefined),
+    ])
   }
 
   async function switchEdition(nextEditionKey: string) {
@@ -72,7 +103,7 @@ export function TocPage() {
   }
 
   const snapshot = cache.get(bookId, editionKey)
-  const displayedToc = snapshot?.toc ?? toc
+  const displayedToc = isCurrentToc(toc, bookId, editionKey) ? toc : snapshot?.toc ?? null
   const currentToc = isCurrentToc(displayedToc, bookId, editionKey) ? displayedToc : null
   const chapters = currentToc?.chapters.filter((chapter) => chapter.isVolume !== true) ?? []
   const currentPosition = cache.getPosition(bookId, editionKey) ?? position
@@ -107,6 +138,7 @@ export function TocPage() {
     <div className="toc-controls" ref={controlsRef}><PageHeader backTo="/" title={book?.name ?? '书籍目录'} description={`${chapters.length} 章 · ${displaySource}`} actions={continueTarget === undefined ? null : <Link className="button small page-action" to={chapterLink(bookId, continueTarget, editionKey)} state={readingEntryState(location)}>{currentChapter === undefined ? '开始阅读' : '继续阅读'}</Link>} />
     <div className="toc-toolbar">{editions.length > 1 ? <label className="toc-source"><span className="sr-only">阅读来源</span><Select value={editionKey} onChange={(event) => void switchEdition(event.target.value)}>{editions.map((edition) => <option key={edition.editionKey} value={edition.editionKey}>{edition.sourceName}</option>)}</Select></label> : <span className="muted small toc-source toc-source-name">{displaySource}</span>}<div className="toc-actions"><Button className="page-action" size="sm" type="button" onClick={() => setReversed((value) => !value)}>{reversed ? <ArrowUpWideNarrow aria-hidden="true" /> : <ArrowDownWideNarrow aria-hidden="true" />}<span>{reversed ? '正序' : '倒序'}</span></Button><Button className="page-action" size="sm" type="button" aria-label="到顶部" title="到顶部" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUpToLine aria-hidden="true" /></Button><Button className="page-action" size="sm" type="button" aria-label="到底部" title="到底部" onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })}><ArrowDownToLine aria-hidden="true" /></Button><Button className="refresh-button page-action" size="sm" type="button" disabled={refreshing} onClick={() => void load(true)}><RefreshCw aria-hidden="true" /><span>{refreshing ? '刷新中' : '刷新'}</span></Button></div></div>
     {error.length > 0 ? <DismissibleMessage onDismiss={() => setError('')} className="error compact-message" role="alert">{error}</DismissibleMessage> : null}
+    {detailsError.length > 0 ? <DismissibleMessage onDismiss={() => setDetailsError('')} className="error compact-message" role="alert">{detailsError}<Button variant="secondary" size="sm" onClick={() => void load(false)}>重试</Button></DismissibleMessage> : null}
     {warning.length > 0 ? <DismissibleMessage onDismiss={() => setWarning('')} className="compact-message" role="status">{warning}</DismissibleMessage> : null}
     <div className="toc-filter-row"><label className="sr-only" htmlFor={filterId}>筛选章节</label><Input id={filterId} value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="筛选章节" /><span className="muted small">{filter.length > 0 ? `${chapters.filter((chapter) => normalizeChapterText(chapter.title).includes(normalizeChapterText(filter))).length} 个匹配` : `共 ${chapters.length} 章`}</span></div>
     </div>
