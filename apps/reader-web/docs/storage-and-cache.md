@@ -52,6 +52,8 @@
 
 书籍详情的版本元数据在 SQL 中按展示白名单提取，不返回脚本变量与 rawFields；阅读进度仅返回标题和时间。目录来源选择使用单书 edition-options，保留历史版本及来源名称回退；目录页、阅读器和笔记定位的共享快照加载目录与 `/api/books/:bookId/reading-info`，只返回书籍 id、name、author、activeEditionKey，以及版本 editionKey 和书名；切换书源页也使用该轻量接口。数据库以一次按账号和书籍限定的关联查询选择基础字段，并只从版本 JSONB 提取 name，不读取简介、封面、完整 metadata、书架状态、书源展示名或阅读记录。`/details` 由书籍详情页按需读取，不再用于构造阅读快照。共享快照不附带全账号书源或完整版本列表。版本选项复用当前书籍内存缓存，换书、账号及来源变更时清除。
 
+浏览器可以独立复用当前书籍各版本的目录摘要。共享快照与正文入口共用目录的在途请求，因此正文只需等待服务端目录就绪。书籍信息请求、阅读进度和活动版本同步不阻塞正文展示。目录失效、切换书籍或账号时清除相应的目录摘要和请求。
+
 笔记与书签列表在数据库提取 id、bookId、bookName、chapterTitle、color、note、createdAt、deletedAt、version、excerpt 和 hasCachedChapter；不传完整锚点、来源身份或缓存原文。点击定位、编辑或查看原文时，按账号、书籍和记录 ID 读取单条动作信息，并按记录版本在页面内复用。正文内标记使用 view=reader，并要求 editionKey、chapterUrl；数据库只提取定位、编辑与版本校验所需字段，不关联书籍展示信息。保存、删除和恢复可用 view=list 或 view=reader 返回对应精简视图。点击查看原文时另读单条缓存，允许查看本人软删除笔记。内部写入和备份保留完整模型。笔记书籍筛选直接返回当前版本，不额外读取书库。导入历史批次摘要不读取 selection，确认与撤销仍保留各自所需数据。
 
 正文、段评和新建批注的章节校验通过轻量数据库查询读取目录 revision、sourceFingerprint、目标章节和下一章地址，目录数组在数据库内处理，不向后端返回完整目录。章节身份沿用 URL、NUL 分隔符和 index 的 UTF-8 SHA-256；目录不存在与章节不存在分别处理。正文接口校正缓存章节标题时也使用轻量章节查询，保留当前目录标题且不修改缓存正文。目录展示接口只返回 bookId、editionKey、sourceFingerprint、revision、章节摘要及可选 runtimeWarning；章节摘要保留 chapterId、chapterUrl、index、title、isVolume、isVip。缓存命中时，数据库直接从 JSONB 提取章节白名单字段，不向后端传输完整章节对象、bookPatch、bookAfter 或快照时间；同时只读取当前来源摘要进行有效性校验。刷新或缓存失效时仍使用完整书源和快照执行抓取与保存，再生成展示摘要。上述查询不增加跨请求缓存，不修改现有表结构与索引；减少网络传输不代表数据库内部免于读取或处理 JSONB。

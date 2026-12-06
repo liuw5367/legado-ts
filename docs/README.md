@@ -22,6 +22,8 @@
 | 使用终端阅读器 | [CLI README](../apps/reader-cli/README.md) → [CLI 文档](../apps/reader-cli/docs/README.md) |
 | 使用 Web 阅读器 | [Web README](../apps/reader-web/README.md) → [开发与部署](../apps/reader-web/docs/development-and-deployment.md) |
 | 查看正文读取失败的原因、重试或打开原网页 | [目录与阅读](../apps/reader-web/docs/interaction.md#目录与阅读) |
+| 查看目录失败原因、在正文内筛章或了解翻章加载与进度保存 | [目录与阅读](../apps/reader-web/docs/interaction.md#目录与阅读) |
+| 换源确认前选择目标章节 | [书源管理与来源切换](../apps/reader-web/docs/interaction.md#书源管理与来源切换) |
 | 从书架直接阅读当前进度的下一章 | [书架章节与更新](../apps/reader-web/docs/interaction.md#书架章节刷新) |
 | 刷新换源页已找到的书源并查看最新章节 | [书源管理与来源切换](../apps/reader-web/docs/interaction.md#书源管理与来源切换) |
 | 集成共享运行时 | [source-core 文档](../packages/source-core/README.md) → [source-node 文档](../packages/source-node/README.md) → [安全与部署](../packages/source-node/docs/security-and-deployment.md) |
