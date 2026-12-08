@@ -195,7 +195,7 @@ export function ReaderPage() {
     const options = { signal: controller.signal }
     const path = '/api/books/' + encodeURIComponent(bookId)
     const query = '?editionKey=' + encodeURIComponent(editionKey)
-    const directoryRequest = cache.loadDirectory(bookId, editionKey)
+    const directoryRequest = cache.loadReadingDirectory(bookId, editionKey, isCurrent)
     // 正文接口只需要目录已落库，reading-info 留给共享快照并行获取。
     void loadBookSnapshot(cache, bookId, editionKey).catch(() => undefined)
     const readBody = () => apiFetch<{ content: { content: ApiContent; runtimeWarning?: string } }>(`${path}/chapters/${encodeURIComponent(chapterId)}${query}`, options)
@@ -205,7 +205,7 @@ export function ReaderPage() {
         // 浏览器目录可能比服务端目录存活更久，只在服务端缺少目录时重建并补发一次。
         if (!isCurrent() || !(reason instanceof ApiError) || reason.code !== 'not-found' || reason.message !== '目录尚未加载') throw reason
         cache.invalidate(bookId, editionKey)
-        await cache.loadDirectory(bookId, editionKey)
+        await cache.loadReadingDirectory(bookId, editionKey, isCurrent)
         void loadBookSnapshot(cache, bookId, editionKey).catch(() => undefined)
         return readBody()
       }

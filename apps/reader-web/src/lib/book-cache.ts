@@ -4,6 +4,7 @@ import type { BookReadingInfo } from '../../shared/book-details.ts'
 export interface BookSnapshot { toc: ApiToc; info: BookReadingInfo }
 export type EditionOption = { editionKey: string; sourceId: string; sourceName: string }
 type Loader = (signal: AbortSignal) => Promise<BookSnapshot>
+type DirectoryRequest = { controller: AbortController; promise: Promise<ApiToc>; replacement?: Promise<ApiToc> }
 
 /** 仅持有当前书籍；刷新代次和失效控制阻止旧响应回写新快照。 */
 export class BookCache {
@@ -25,7 +26,7 @@ export class BookCache {
   private bookId = ''
   private snapshots = new Map<string, BookSnapshot>()
   private directories = new Map<string, ApiToc>()
-  private directoryRequests = new Map<string, { controller: AbortController; promise: Promise<ApiToc> }>()
+  private directoryRequests = new Map<string, DirectoryRequest>()
   private positions = new Map<string, ApiPosition | null>()
   private currentContent: { editionKey: string; chapterId: string; content: ApiContent } | undefined
   private requests = new Map<string, { controller: AbortController; promise: Promise<BookSnapshot> }>()
@@ -45,13 +46,24 @@ export class BookCache {
     this.requests.delete(editionKey); this.snapshots.delete(editionKey); this.notify()
   }
   getDirectory(bookId: string, editionKey: string) { return bookId === this.bookId ? this.directories.get(editionKey) ?? this.snapshots.get(editionKey)?.toc : undefined }
+  loadReadingDirectory(bookId: string, editionKey: string, isCurrent: () => boolean): Promise<ApiToc> {
+    const promise = this.loadDirectory(bookId, editionKey)
+    const request = this.directoryRequests.get(editionKey)
+    if (request?.promise !== promise) return promise
+    return promise.catch(async (reason: unknown) => {
+      // 只接续同一个缓存键明确发起的替换请求，避免把失效或真实失败当作重试条件。
+      if (!request.replacement || !isCurrent() || this.bookId !== bookId || !(reason instanceof Error) || reason.name !== 'AbortError') throw reason
+      const toc = await request.replacement
+      if (!isCurrent() || this.bookId !== bookId) throw reason
+      return toc
+    })
+  }
   loadDirectory(bookId: string, editionKey: string, refresh = false): Promise<ApiToc> {
     this.select(bookId)
     const pending = this.directoryRequests.get(editionKey)
     if (!refresh && pending) return pending.promise
     const cached = this.directories.get(editionKey) ?? this.snapshots.get(editionKey)?.toc
     if (!refresh && cached) return Promise.resolve(cached)
-    pending?.controller.abort()
     const controller = new AbortController()
     const query = '?editionKey=' + encodeURIComponent(editionKey) + (refresh ? '&refresh=true' : '')
     const promise = apiFetch<{ toc: ApiToc }>(`/api/books/${encodeURIComponent(bookId)}/toc${query}`, { signal: controller.signal }).then(({ toc }) => {
@@ -65,6 +77,10 @@ export class BookCache {
       if (this.directoryRequests.get(editionKey)?.controller === controller) this.directoryRequests.delete(editionKey)
     })
     this.directoryRequests.set(editionKey, { controller, promise })
+    if (pending) {
+      pending.replacement = promise
+      pending.controller.abort()
+    }
     return promise
   }
   invalidateContent() {

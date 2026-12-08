@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { BookCache, loadBookSnapshot, type BookSnapshot } from '../src/lib/book-cache.ts'
 import type { ApiContent } from '../src/lib/api.ts'
 import { SearchOperation } from '../src/lib/search-operation.ts'
@@ -44,7 +44,7 @@ test('shared book cache merges requests, retains success on refresh failure and 
   assert.equal(cache.get('b', 'e')?.toc.revision, 'r3')
 })
 
-test('directory is available while book information is pending and shares the snapshot request', async (t) => {
+function configureFixtureAuth(t: TestContext) {
   const config = { PUBLIC_SUPABASE_URL: 'http://127.0.0.1:8787', PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'reader-web-page-fixture-key' }
   const original = Object.keys(config).map((key) => [key, process.env[key]] as const)
   Object.assign(process.env, config)
@@ -54,6 +54,10 @@ test('directory is available while book information is pending and shares the sn
       else process.env[key] = value
     }
   })
+}
+
+test('directory is available while book information is pending and shares the snapshot request', async (t) => {
+  configureFixtureAuth(t)
   const cache = new BookCache()
   const info = deferred<Response>()
   let directoryRequests = 0
@@ -72,6 +76,63 @@ test('directory is available while book information is pending and shares the sn
   assert.equal((await fullSnapshot).toc.revision, 'r1')
   cache.invalidate('b', 'e')
   assert.equal(cache.getDirectory('b', 'e'), undefined)
+})
+
+test('reader follows one replacement directory request while the same load is active', async (t) => {
+  configureFixtureAuth(t)
+  const cache = new BookCache()
+  const original = deferred<Response>()
+  const refreshed = deferred<Response>()
+  const started = deferred<void>()
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (_path: string, { signal }: RequestInit) => {
+    if (++calls === 1) {
+      signal?.addEventListener('abort', () => original.reject(signal.reason), { once: true })
+      started.resolve()
+      return original.promise
+    }
+    return refreshed.promise
+  })
+  const reading = cache.loadReadingDirectory('b', 'e', () => true)
+  await started.promise
+  const left = cache.loadReadingDirectory('b', 'e', () => false)
+  const otherConsumer = cache.loadDirectory('b', 'e')
+  const rejected = [left, otherConsumer].map((request) => assert.rejects(request, { name: 'AbortError' }))
+  const refresh = cache.loadDirectory('b', 'e', true)
+  refreshed.resolve(Response.json({ toc: snapshot('fresh').toc }))
+  await Promise.all(rejected)
+  assert.strictEqual(await reading, await refresh)
+  assert.equal((await reading).revision, 'fresh')
+  assert.equal(calls, 2)
+})
+
+test('reader preserves directory errors when a replacement fails or the cache is cleared', async (t) => {
+  configureFixtureAuth(t)
+  const cache = new BookCache()
+  let calls = 0
+  let started = deferred<void>()
+  t.mock.method(globalThis, 'fetch', async (path: string, { signal }: RequestInit) => {
+    calls++
+    if (path.endsWith('&refresh=true')) {
+      return Response.json({ error: { code: 'source-failed', message: '目录读取失败：书源不可用' } }, { status: 500 })
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      started.resolve()
+    })
+  })
+  const reading = assert.rejects(cache.loadReadingDirectory('b', 'e', () => true), { code: 'source-failed', message: '目录读取失败：书源不可用' })
+  await started.promise
+  const refresh = assert.rejects(cache.loadDirectory('b', 'e', true), { code: 'source-failed' })
+  await Promise.all([reading, refresh])
+  assert.equal(calls, 2)
+
+  started = deferred<void>()
+  const cleared = assert.rejects(cache.loadReadingDirectory('b', 'e', () => true), { name: 'AbortError' })
+  await started.promise
+  cache.clear()
+  await cleared
+  assert.equal(calls, 3)
 })
 
 test('cache isolates editions and discards previous book, account and in-flight writes', async () => {
