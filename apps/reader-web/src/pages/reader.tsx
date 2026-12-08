@@ -676,6 +676,8 @@ export function ReaderPage() {
   const chapter = siblings[currentIndex]
   const chapterTitle = content?.chapter.title ?? chapter?.title ?? '正文'
   const retryContent = () => setRetryNonce((value) => value + 1)
+  const refreshContent = () => { if (bodyFailed) retryContent(); else void refreshChapter() }
+  const refreshLabel = refreshing ? '刷新中…' : '刷新内容'
   const dark = resolvedTheme === 'dark'
   const paged = settings.readingMode === 'paged'
   const pageCounter = pageLayout.pageCount > 0 ? pageLabel(pageIndex, pageLayout.pageCount) : '排版中…'
@@ -726,7 +728,7 @@ export function ReaderPage() {
       <Link className="more-menu-item" to={'/books/' + encodeURIComponent(bookId) + '/details?editionKey=' + encodeURIComponent(editionKey)} state={readerReturnState(location)}><Info aria-hidden="true" />书籍详情</Link>
       {paged ? <button className="more-menu-item" type="button" onClick={openPageGuide}><CircleHelp aria-hidden="true" />翻页区域</button> : null}
       {address === undefined ? <span className="more-menu-note muted small">没有可用的原文地址</span> : <a className="more-menu-item" href={address} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden="true" />查看原文</a>}
-      <button className="more-menu-item" type="button" disabled={refreshing} onClick={() => { if (bodyFailed) retryContent(); else void refreshChapter() }}><RefreshCw aria-hidden="true" />{refreshing ? '刷新中…' : '刷新内容'}</button>
+      <button className="more-menu-item" type="button" disabled={refreshing} onClick={refreshContent}><RefreshCw aria-hidden="true" />{refreshLabel}</button>
     </MoreMenu></div></header>
     {refreshing ? <div className="reader-refresh-status"><LoadingState message="正在刷新正文…" variant="inline" /></div> : null}
     <article className={`reader-content${bodyFailed ? ' reader-content-failed' : paged ? ' reader-content-paged' : ''}`} ref={articleRef} tabIndex={0} aria-label={bodyFailed ? '正文' : paged ? `正文，左侧上一页，中栏上段${settings.pageTapZones.centerTopAction === 'previous' ? '上一页' : '下一页'}，中段显示或隐藏操作栏，下段${settings.pageTapZones.centerBottomAction === 'previous' ? '上一页' : '下一页'}，右侧下一页` : '正文，按回车显示或隐藏阅读操作'} style={readerStyle}
@@ -859,7 +861,10 @@ export function ReaderPage() {
       </nav>
       {settingsError === undefined ? null : <div className="notice-with-recovery"><DismissibleMessage className="error reader-settings-error" role="alert">{settingsError}</DismissibleMessage>{themeRetry === null ? null : <button className="text-button" type="button" disabled={settingsSaving} onClick={() => void toggleTheme(themeRetry)}>重试</button>}</div>}
     </div>
-    {showControls && panel === null && !pageGuideVisible && !marks.selection && !marks.editing ? <button className="reader-bookmark-float" type="button" aria-label={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} title={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} aria-pressed={Boolean(marks.currentBookmark)} disabled={bodyFailed || marks.busy} onClick={() => void marks.toggleBookmark()}><Bookmark aria-hidden="true" fill={marks.currentBookmark ? 'currentColor' : 'none'} /></button> : null}
+    {showControls && panel === null && !pageGuideVisible && !marks.selection && !marks.editing ? <>
+      <button className="reader-refresh-float" type="button" aria-label={refreshLabel} title={refreshLabel} disabled={refreshing} onClick={refreshContent}><RefreshCw aria-hidden="true" /></button>
+      <button className="reader-bookmark-float" type="button" aria-label={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} title={marks.currentBookmark ? '取消当前书签' : '添加当前位置书签'} aria-pressed={Boolean(marks.currentBookmark)} disabled={bodyFailed || marks.busy} onClick={() => void marks.toggleBookmark()}><Bookmark aria-hidden="true" fill={marks.currentBookmark ? 'currentColor' : 'none'} /></button>
+    </> : null}
     {marks.error ? <FloatingMessage className="reader-floating-message" message={marks.error} actionLabel="重新加载" onAction={marks.retry} onDismiss={() => marks.setError('')} /> : null}
     {marks.selection && !marks.editing ? <ReaderSelectionToolbar rect={marks.selection.rect} mark={marks.selection.mark} busy={marks.busy} onColor={(color) => void marks.save(color, marks.selection?.mark?.note ?? null)} onThought={marks.startThought} onDelete={() => void marks.remove()} onClose={marks.close} /> : null}
     <DialogPresence>{marks.editing && marks.selection ? <ReadingMarkEditor initialNote={marks.selection.mark?.note ?? ''} onClose={marks.stopThought} onSave={(note) => marks.save(marks.selection?.mark?.color ?? 'orange', note, true)} /> : null}</DialogPresence>
