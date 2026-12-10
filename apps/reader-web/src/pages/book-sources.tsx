@@ -6,7 +6,7 @@ import { DismissibleMessage } from '../components/dismissible-message.tsx'
 import { PageHeader } from '../components/page-header.tsx'
 import { usePageLoadEffect } from '../lib/use-page-resource.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, LoaderCircle, RefreshCw, Search } from 'lucide-react'
+import { ChevronDown, LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { normalizeIdentity, sameBookIdentity } from '../../shared/book-identity.ts'
 import type { BookReadingInfo } from '../../shared/book-details.ts'
@@ -64,6 +64,7 @@ export function BookSourcesPage() {
   const listOrderRef = useRef<{ domains: string[]; versions: Map<string, string[]> } | null>(null)
   const loadedDomains = useRef(new Set<string>())
   const targetedSourceRef = useRef<string | null>(null)
+  const refreshControllerRef = useRef<AbortController | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const { failedSources, sourceSummaries, candidates, candidateSearchId, searchId, status, message, progress, cancellationPending, isTargetedSearch, search, replaceSearch, cancelAndWait, cancel, resume } = useBookSearch()
   const prefix = '/books/' + encodeURIComponent(bookId)
@@ -80,14 +81,6 @@ export function BookSourcesPage() {
       return [{ item, index }]
     })
   }, [book, candidates])
-  const refreshTargets = new Map((data?.sources ?? []).map((item) => [
-    sourceEntryKey(item.sourceId, item.sourceFingerprint, item.bookUrl),
-    { sourceId: item.sourceId, resolve: () => resolveSourceEdition(item) },
-  ]))
-  for (const { item, index } of matchingResults) {
-    const key = sourceEntryKey(item.sourceId, item.sourceFingerprint, item.candidate.bookUrl)
-    if (!refreshTargets.has(key)) refreshTargets.set(key, { sourceId: item.sourceId, resolve: () => resolveSearchEdition(item, index) })
-  }
   const sortedSourceGroups = useMemo(() => groupBookSourcesByDomain(displayedSources, data?.sources ?? [], matchingResults.map(({ item, index }) => ({ sourceId: item.sourceId, lastChapter: item.candidate.lastChapter, searchDurationMs: item.searchDurationMs, index, item })), data?.activeEditionKey), [data, displayedSources, matchingResults])
 
   // 定向搜索只更新内容，沿用点击前的分组与实现顺序，避免耗时和默认版本变化移动列表。
@@ -96,11 +89,41 @@ export function BookSourcesPage() {
     .sort((left, right) => order.domains.indexOf(left.domainKey) - order.domains.indexOf(right.domainKey))
     .map((group) => ({ ...group, versions: [...group.versions].sort((left, right) => (order.versions.get(group.domainKey)?.indexOf(left.source.sourceId) ?? -1) - (order.versions.get(group.domainKey)?.indexOf(right.source.sourceId) ?? -1)) }))
 
+  const groupedSourceIds = new Set(bookSourceGroups.flatMap((group) => group.versions.map(({ source }) => source.sourceId)))
+  const ungroupedResults = matchingResults.filter(({ item }) => !groupedSourceIds.has(item.sourceId)).sort((left, right) => Number(Boolean(right.item.candidate.lastChapter?.trim())) - Number(Boolean(left.item.candidate.lastChapter?.trim())) || (left.item.searchDurationMs ?? Infinity) - (right.item.searchDurationMs ?? Infinity))
+  const visibleSourceGroups = bookSourceGroups.slice(0, visibleCount)
+  const refreshTargets = new Map<string, { sourceId: string; resolve: (signal: AbortSignal) => Promise<string> }>()
+  function addSearchRefreshTargets(results: typeof matchingResults) {
+    for (const { item, index } of results) {
+      const key = sourceEntryKey(item.sourceId, item.sourceFingerprint, item.candidate.bookUrl)
+      if (!refreshTargets.has(key)) refreshTargets.set(key, { sourceId: item.sourceId, resolve: (signal) => resolveSearchEdition(item, index, signal) })
+    }
+  }
+  function addGroupRefreshTargets(groups: typeof bookSourceGroups) {
+    for (const group of groups) {
+      for (const version of group.versions) {
+        for (const item of version.items) {
+          const key = sourceEntryKey(item.sourceId, item.sourceFingerprint, item.bookUrl)
+          if (!refreshTargets.has(key)) refreshTargets.set(key, { sourceId: item.sourceId, resolve: (signal) => resolveSourceEdition(item, signal) })
+        }
+        addSearchRefreshTargets(version.searchResults)
+      }
+    }
+  }
+  // 先按当前列表的顺序刷新，再处理尚未展开分页的分组。
+  addGroupRefreshTargets(visibleSourceGroups)
+  addSearchRefreshTargets(ungroupedResults)
+  addGroupRefreshTargets(bookSourceGroups.slice(visibleCount))
+
   useEffect(() => {
     const controller = new AbortController(); controllerRef.current = controller
     setOpening(null); setSwitchingSourceId(null); setPendingSwitch(null); setRefreshing(false); setRefreshingSourceId(null)
-    return () => controller.abort()
-  }, [])
+    return () => {
+      controller.abort()
+      refreshControllerRef.current?.abort()
+      refreshControllerRef.current = null
+    }
+  }, [prefix])
   usePageLoadEffect((settle) => {
     const controller = new AbortController()
     setError(''); setNotice('')
@@ -212,11 +235,11 @@ export function BookSourcesPage() {
     finally { if (!signal?.aborted) setOpening(null) }
   }
 
-  async function resolveSourceEdition(source: BookSourceItem) {
-    return source.status === 'saved' ? source.editionKey : (await apiFetch<{ edition: ApiEdition }>('/api' + prefix + '/sources/' + encodeURIComponent(source.candidateId) + '/open', { method: 'POST', signal: controllerRef.current?.signal ?? null })).edition.editionKey
+  async function resolveSourceEdition(source: BookSourceItem, signal = controllerRef.current?.signal) {
+    return source.status === 'saved' ? source.editionKey : (await apiFetch<{ edition: ApiEdition }>('/api' + prefix + '/sources/' + encodeURIComponent(source.candidateId) + '/open', { method: 'POST', signal: signal ?? null })).edition.editionKey
   }
-  async function resolveSearchEdition(candidate: typeof candidates[number], index: number) {
-    return (await apiFetch<{ edition: ApiEdition }>('/api/books', { method: 'POST', signal: controllerRef.current?.signal ?? null, body: JSON.stringify({ searchId: candidateSearchId(candidate), candidateIndex: index, candidateIdentity: { sourceId: candidate.sourceId, sourceFingerprint: candidate.sourceFingerprint, bookUrl: candidate.candidate.bookUrl }, bookId, addToBookshelf: false, activateEdition: false }) })).edition.editionKey
+  async function resolveSearchEdition(candidate: typeof candidates[number], index: number, signal = controllerRef.current?.signal) {
+    return (await apiFetch<{ edition: ApiEdition }>('/api/books', { method: 'POST', signal: signal ?? null, body: JSON.stringify({ searchId: candidateSearchId(candidate), candidateIndex: index, candidateIdentity: { sourceId: candidate.sourceId, sourceFingerprint: candidate.sourceFingerprint, bookUrl: candidate.candidate.bookUrl }, bookId, addToBookshelf: false, activateEdition: false }) })).edition.editionKey
   }
   function openSource(source: BookSourceItem, action: 'directory' | 'switch') {
     const key = source.status === 'saved' ? source.editionKey : source.candidateId
@@ -269,32 +292,38 @@ export function BookSourcesPage() {
   }
 
   async function refreshSourceChapters() {
-    if (refreshing || status === 'loading' || opening !== null || switchingSourceId !== null || pendingSwitch !== null || refreshTargets.size === 0) return
-    const signal = controllerRef.current?.signal
+    if (refreshControllerRef.current !== null || status === 'loading' || opening !== null || switchingSourceId !== null || pendingSwitch !== null || refreshTargets.size === 0) return
+    const controller = new AbortController()
+    refreshControllerRef.current = controller
+    const { signal } = controller
     setRefreshing(true); setError(''); setNotice('')
     // 串行刷新，避免同一书源的 Cookie 和变量租约争用。解析候选时不切换活动版本。
     let failed = 0
     const refreshed = new Map<string, RefreshShelfChaptersResponse>()
     try {
       for (const [key, target] of refreshTargets) {
-        if (signal?.aborted) return
+        if (signal.aborted) return
         setRefreshingSourceId(target.sourceId)
         try {
-          const editionKey = await target.resolve()
-          if (signal?.aborted) return
-          const result = refreshed.get(editionKey) ?? await apiFetch<RefreshShelfChaptersResponse>('/api' + prefix + '/toc/refresh?editionKey=' + encodeURIComponent(editionKey), { method: 'POST', signal: signal ?? null })
-          if (signal?.aborted) return
+          const editionKey = await target.resolve(signal)
+          if (signal.aborted) return
+          const result = refreshed.get(editionKey) ?? await apiFetch<RefreshShelfChaptersResponse>('/api' + prefix + '/toc/refresh?editionKey=' + encodeURIComponent(editionKey), { method: 'POST', signal })
+          if (signal.aborted) return
           refreshed.set(editionKey, result)
           cache.invalidate(bookId, editionKey)
           const latestChapter = result.latestChapterTitle?.trim()
           if (latestChapter) setRefreshedTitles((current) => ({ ...current, [key]: latestChapter }))
-        } catch { failed++ }
+        } catch {
+          if (signal.aborted) return
+          failed++
+        }
       }
-      if (signal?.aborted) return
+      if (signal.aborted) return
       if (failed === 0) setNotice(`已刷新 ${refreshTargets.size} 个书源的章节信息。`)
       else setError(`刷新完成：${refreshTargets.size - failed} 个书源成功，${failed} 个失败。`)
     } finally {
-      if (!signal?.aborted) {
+      if (refreshControllerRef.current === controller) {
+        refreshControllerRef.current = null
         setRefreshingSourceId(null)
         setRefreshing(false)
       }
@@ -302,12 +331,10 @@ export function BookSourcesPage() {
   }
 
   const fullSearchLoading = status === 'loading' && !isTargetedSearch
-  const groupedResultDomains = new Set(bookSourceGroups.map((group) => group.domainKey))
-  const ungroupedResults = matchingResults.filter(({ item }) => !groupedResultDomains.has(sourceDomainInfo(item.sourceId).key)).sort((left, right) => Number(Boolean(right.item.candidate.lastChapter?.trim())) - Number(Boolean(left.item.candidate.lastChapter?.trim())) || (left.item.searchDurationMs ?? Infinity) - (right.item.searchDurationMs ?? Infinity))
   const fallback = prefix + '/toc' + (book?.activeEditionKey ? '?editionKey=' + encodeURIComponent(book.activeEditionKey) : '')
   return <section className="page-stack page-narrow book-sources-page">
     {cancellationPending ? <div className="notice-with-recovery"><DismissibleMessage className="error" role="alert">搜索取消尚未完成。</DismissibleMessage><Button variant="secondary" size="sm" onClick={() => void cancel()}>重试取消</Button></div> : null}
-    <PageHeader backTo={fallback} title="切换书源" description={book?.name ?? '书籍来源'} actions={<Button className="page-action refresh-button" size="sm" type="button" title="刷新已找到书源的最新章节" disabled={refreshing || refreshTargets.size === 0 || status === 'loading' || opening !== null || switchingSourceId !== null || pendingSwitch !== null} onClick={() => void refreshSourceChapters()}><RefreshCw aria-hidden="true" /><span>{refreshing ? '刷新中…' : '刷新'}</span></Button>} />
+    <PageHeader backTo={fallback} title="切换书源" description={book?.name ?? '书籍来源'} actions={<Button className={refreshing ? 'page-action refresh-button cancel-button-active' : 'page-action refresh-button'} size="sm" type="button" title={refreshing ? '取消刷新' : '刷新已找到书源的最新章节'} disabled={!refreshing && (refreshTargets.size === 0 || status === 'loading' || opening !== null || switchingSourceId !== null || pendingSwitch !== null)} onClick={refreshing ? () => refreshControllerRef.current?.abort() : () => void refreshSourceChapters()}>{refreshing ? <X aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}<span>{refreshing ? '取消刷新' : '刷新'}</span></Button>} />
     {error.length > 0 ? <DismissibleMessage onDismiss={() => setError('')} className="error" role="alert">{error}<Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>重试列表</Button></DismissibleMessage> : null}
     {data === null ? error.length === 0 ? <LoadingState message="正在读取可用书源…" variant="viewport" action={<PageBackButton appearance="button" fallback={fallback} />} /> : null : <>
       <form className="book-source-search" onSubmit={(event) => { event.preventDefault(); if (refreshing) return; listOrderRef.current = null; targetedSourceRef.current = null; setNotice(''); void search(keyword, precision) }}>
@@ -330,7 +357,7 @@ export function BookSourcesPage() {
       {!isTargetedSearch && status === 'done' && searchId.length > 0 && matchingResults.length === 0 ? <EmptyState icon={SearchX} title="没有匹配的书源" description="尝试其他搜索条件" /> : null}
       <div className="book-source-list">
         {bookSourceGroups.length === 0 && matchingResults.length === 0 && status !== 'loading' ? <EmptyState icon={SearchX} title="还没有关联书源" description="搜索书名或域名版本" /> : null}
-        {bookSourceGroups.slice(0, visibleCount).map((group) => {
+        {visibleSourceGroups.map((group) => {
           const currentVersion = group.versions.find((version) => version.isCurrentBookEdition || version.isAccountDefault) ?? group.versions[0]
           const defaultVersion = group.versions.find((version) => version.isAccountDefault)?.source
           const enabledCount = group.versions.filter((version) => version.source.enabled).length

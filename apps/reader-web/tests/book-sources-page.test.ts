@@ -144,7 +144,8 @@ function renderRefreshing({ status = 'done', refreshPending, mixed = false }: { 
   const source = { sourceId, name: '书源', group: '测试分组', enabled: true, customOrder: 0, sourceRevision: 'r', origin: 'account' }
   const saved = { sourceId, sourceFingerprint: 'fp', name: '书源', bookUrl: '/book', sourceEnabled: true, status: 'saved', editionKey: 'active', lastChapter: '旧章节', searchDurationMs: 100 }
   const discovered = { ...saved, sourceId: 'https://cached.example/source', status: 'discovered', candidateId: 'cached' }
-  const result = { ...candidate, sourceId: 'https://search.example/source' }
+  const result = { ...candidate, sourceId: 'https://search.example/source', candidate: { ...candidate.candidate, lastChapter: '搜索章节' } }
+  const refreshSignals: AbortSignal[] = []
   const jsx = (type: unknown, props: unknown) => ({ type, props })
   const module = { exports: {} as { BookSourcesPage: () => unknown } }
   runInNewContext(code, { URL, AbortController, module, exports: module.exports, require: (name: string) => {
@@ -161,27 +162,28 @@ function renderRefreshing({ status = 'done', refreshPending, mixed = false }: { 
     if (name.includes('time-format')) return { formatSourceRuleDateTime }
     if (name.includes('book-cache-context')) return { useBookCache: () => ({ invalidate() {} }) }
     if (name.includes('use-page-resource')) return { usePageNavigation: () => null, usePageLoadEffect: (effect: typeof load) => { load = effect } }
-    if (name.includes('use-book-search')) return { useBookSearch: () => ({ failedSources: [], sourceSummaries: [source], candidates: mixed ? [result] : [], candidateSearchId: () => 'search', searchId: '', status, message: '', isTargetedSearch: false }) }
-    if (name.includes('api.ts')) return { apiFetch: async (path: string) => {
+    if (name.includes('use-book-search')) return { useBookSearch: () => ({ failedSources: [], sourceSummaries: mixed ? [source, { ...source, sourceId: result.sourceId }] : [source], candidates: mixed ? [result] : [], candidateSearchId: () => 'search', searchId: '', status, message: '', isTargetedSearch: false }) }
+    if (name.includes('api.ts')) return { apiFetch: async (path: string, options?: { signal?: AbortSignal }) => {
       requests.push(path)
       if (path.endsWith('reading-info')) return { book: { name: '目标书', activeEditionKey: 'active' } }
       if (path.endsWith('/cached/open')) return { edition: { editionKey: 'cached-edition' } }
       if (path === '/api/books') return { edition: { editionKey: 'search-edition' } }
       if (path.includes('/toc/refresh')) {
-        await refreshPending
+        if (options?.signal) refreshSignals.push(options.signal)
         const editionKey = new URL(path, 'https://test.example').searchParams.get('editionKey')
+        if (editionKey === (mixed ? 'search-edition' : 'active')) await refreshPending
         return { chapterCount: 10, latestChapterTitle: editionKey === 'active' ? '新章节标题' : `最新章节 ${editionKey}`, unreadChapterCount: 0, position: null, previousChapterCount: 9, hasNewChapters: true }
       }
-      return { sources: mixed ? [saved, discovered] : [saved], sourceSummaries: mixed ? [source, { ...source, sourceId: discovered.sourceId }] : [source], activeEditionKey: 'active' }
+      return { sources: mixed ? [discovered, saved] : [saved], sourceSummaries: mixed ? [source, { ...source, sourceId: discovered.sourceId }] : [source], activeEditionKey: 'active' }
     } }
     return {}
   } })
   const render = () => { cursor = 0; return module.exports.BookSourcesPage() }
   const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); return render() }
-  return { render, settle, requests, runLoad: () => load?.(() => {}) }
+  return { render, settle, requests, refreshSignals, runLoad: () => load?.(() => {}) }
 }
 
-test('刷新覆盖已保存、已发现和本次搜索的书源', async () => {
+test('按列表顺序刷新已保存、已发现和本次搜索的书源', async () => {
   const page = renderRefreshing({ mixed: true })
   page.render(); page.runLoad()
   refreshButton(await page.settle())?.props?.onClick?.()
@@ -189,7 +191,7 @@ test('刷新覆盖已保存、已发现和本次搜索的书源', async () => {
   const content = text(page.render())
   assert.ok(content.includes('最新章节 cached-edition'))
   assert.ok(content.includes('最新章节 search-edition'))
-  assert.deepEqual(page.requests.filter((path) => path.includes('/toc/refresh')).map((path) => new URL(path, 'https://test.example').searchParams.get('editionKey')), ['active', 'cached-edition', 'search-edition'])
+  assert.deepEqual(page.requests.filter((path) => path.includes('/toc/refresh')).map((path) => new URL(path, 'https://test.example').searchParams.get('editionKey')), ['active', 'search-edition', 'cached-edition'])
 })
 
 test('标题栏右上角显示刷新按钮，搜索中禁用', async () => {
@@ -222,3 +224,25 @@ test('刷新已保存版本时显示该版本的加载状态，完成后更新�
   assert.ok(text(tree).includes('新章节标题'), '应显示刷新后的最新章节')
 })
 
+
+test('取消刷新会中止当前请求并跳过后续来源，保留已完成的章节信息', async () => {
+  let finishRefresh!: () => void
+  const refreshPending = new Promise<void>((resolve) => { finishRefresh = resolve })
+  const page = renderRefreshing({ mixed: true, refreshPending })
+  page.render(); page.runLoad()
+  refreshButton(await page.settle())?.props?.onClick?.()
+  const pending = await page.settle()
+  assert.ok(text(pending).includes('新章节标题'))
+  const cancelButton = nodes(pending).find((node) => node.props?.title === '取消刷新')
+  assert.equal(cancelButton?.props?.disabled, false)
+  assert.equal(page.refreshSignals.length, 2)
+  cancelButton?.props?.onClick?.()
+  assert.equal(page.refreshSignals[1]?.aborted, true)
+
+  finishRefresh()
+  const cancelled = await page.settle()
+  assert.equal(refreshButton(cancelled)?.props?.disabled, false)
+  assert.ok(text(cancelled).includes('新章节标题'))
+  assert.ok(!text(cancelled).includes('最新章节 search-edition'))
+  assert.ok(!page.requests.some((path) => path.endsWith('/cached/open')))
+})
