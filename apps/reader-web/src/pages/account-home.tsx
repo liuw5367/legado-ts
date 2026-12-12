@@ -307,10 +307,10 @@ function BookRow({ batchBusy, onSingleBusy, batchLoading, batchError, onRefreshe
     </Link>
     <MoreMenu label={`更多操作：${book.name}`}>
       {showRemove ? <button className="more-menu-item" type="button" disabled={openingNextChapter} onClick={() => void openNextChapter()}>{openingNextChapter ? '正在打开…' : '阅读下章'}</button> : null}
+      {showRemove ? <button className="more-menu-item" type="button" disabled={refreshing || batchBusy} onClick={() => void refreshChapters()}>{refreshing ? '刷新中…' : '刷新章节'}</button> : null}
       {view === 'reading' ? <Link className="more-menu-item" to={target} state={{ backTo: '/', backState: { homeView: view } }}>继续阅读</Link> : null}
       <Link className="more-menu-item" to={'/books/' + encodeURIComponent(book.id) + '/details?editionKey=' + encodeURIComponent(edition.editionKey)} state={{ backTo: '/', backState: { homeView: view } }}>查看详情</Link>
       <Link className="more-menu-item" to={`/books/${encodeURIComponent(book.id)}/toc?editionKey=${encodeURIComponent(edition.editionKey)}`} state={{ backTo: '/', backState: { homeView: view } }}>查看目录</Link>
-      {showRemove ? <button className="more-menu-item" type="button" disabled={refreshing || batchBusy} onClick={() => void refreshChapters()}>{refreshing ? '刷新中…' : '刷新章节'}</button> : null}
       {showRemove ? <Link className="more-menu-item" to={`/books/${encodeURIComponent(book.id)}/sources`} state={{ backTo: '/', backState: { homeView: view } }}>切换书源</Link> : null}
       {showRemove ? <><button className="more-menu-item" onClick={() => setPicker('group')}>修改分组</button><button className="more-menu-item" onClick={() => setPicker('join')}>加入书单</button><button className="more-menu-item" onClick={() => setPicker('move')}>移入书单</button></> : null}
       {showRemove ? <button className="more-menu-item danger-action" type="button" disabled={removing} onClick={() => onRemove(book.id)}>{removing ? '移除中…' : '移出书架'}</button> : null}

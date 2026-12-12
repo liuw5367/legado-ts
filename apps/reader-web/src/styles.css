@@ -178,7 +178,6 @@ a:is(.button, .brand, .nav-link, .bottom-nav-link, .back-link, .reader-exit, .re
 .more-menu-item:hover { background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
 .shelf-swipe-area .more-menu-list { display: grid; grid-template-columns: repeat(2, 1fr); width: max-content; }
 .shelf-swipe-area .more-menu-item { justify-content: center; text-align: center; }
-.shelf-swipe-area .more-menu-item:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .more-menu-note { display: block; padding: 10px; }
 .danger-action { color: var(--danger); }
 .history-row { display: flex; min-height: 64px; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border); }
