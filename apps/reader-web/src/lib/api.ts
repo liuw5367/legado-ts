@@ -288,3 +288,18 @@ export async function streamShelfRefresh(books: import('../../shared/shelf-chapt
     if (!ended) throw new Error('检查更新连接中断，部分书籍尚未完成')
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
 }
+
+export async function edgeSpeechAudio(text: string, voice: string, signal: AbortSignal): Promise<Blob> {
+  const headers = await binaryHeaders('audio/mpeg')
+  headers.set('Content-Type', 'application/json')
+  const response = await fetch('/api/speech/edge', { method: 'POST', headers, body: JSON.stringify({ text, voice }), signal })
+  if (!response.ok) {
+    const body = await readJson(response)
+    await handleExpiredSession(response, body, bearerToken(headers))
+    const message = isRecord(isRecord(body)?.error)?.message
+    throw new Error(typeof message === 'string' ? message : '在线语音生成失败，请重试。')
+  }
+  const audio = await response.blob()
+  if (!audio.size || !audio.type.startsWith('audio/mpeg')) throw new Error('在线语音返回的音频无效。')
+  return audio
+}

@@ -31,3 +31,4 @@ catalog:
 
 allowBuilds:
   esbuild: true
+  msedge-tts: false

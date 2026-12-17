@@ -1,3 +1,4 @@
+import { speechRequest, synthesizeSpeech } from './edge-speech.ts'
 import { shelfRefreshRequestSchema, bookshelfRefreshConcurrencySchema } from '../shared/shelf-chapters.ts'
 import { refreshShelfBatch, refreshShelfChapters } from './runtime/shelf-chapters.ts'
 import { readingSourceSummary } from '../shared/source-management.ts'
@@ -55,6 +56,19 @@ export async function requireUser(context: Context<{ Variables: Variables }>): P
 
 registerBookOrganizationApi(app, () => dependencies.repository, requireUser)
 registerReadingMarksApi(app, () => dependencies.repository, requireUser)
+
+app.post('/api/speech/edge', async (context) => {
+  const rejected = await requireUser(context)
+  if (rejected) return rejected
+  const input = speechRequest.safeParse(await context.req.json().catch(() => null))
+  if (!input.success) return context.json({ error: { message: '朗读文本或发音人无效' } }, 400)
+  try {
+    const audio = await synthesizeSpeech(input.data, context.req.raw.signal)
+    return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } })
+  } catch {
+    return context.json({ error: { message: 'Edge 在线语音暂不可用，请重试或切换系统朗读。' } }, 502)
+  }
+})
 
 app.get('/api/me', async (context) => {
   const rejected = await requireUser(context)

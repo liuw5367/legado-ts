@@ -1,3 +1,6 @@
+import { edgeVoices } from '../../shared/edge-speech.ts'
+import { edgeSpeechAudio } from '../lib/api.ts'
+import { edgePlayer } from '../lib/edge-player.ts'
 import { queueSpeech, speechControls } from '../lib/reader-speech-playback.ts'
 import { Volume2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
@@ -9,13 +12,15 @@ import { Button } from './ui/button.tsx'
 
 const settingsKey = 'reader-speech-settings-v1'
 const ticks = [0.75, 1, 1.25, 1.5, 1.75, 2]
-const defaultSettings = { rate: 1, voiceURI: '' }
+const defaultSettings = { rate: 1, voiceURI: '', engine: 'system', edgeVoice: 'zh-CN-XiaoxiaoNeural' }
 
 function readSettings(): typeof defaultSettings {
   try {
     const stored = JSON.parse(localStorage.getItem(settingsKey) ?? 'null')
     return {
       rate: typeof stored?.rate === 'number' && stored.rate >= 0.75 && stored.rate <= 2 ? stored.rate : 1,
+      engine: stored?.engine === 'edge' ? 'edge' : 'system',
+      edgeVoice: Object.hasOwn(edgeVoices, stored?.edgeVoice) ? stored.edgeVoice : defaultSettings.edgeVoice,
       voiceURI: typeof stored?.voiceURI === 'string' ? stored.voiceURI : '',
     }
   } catch { return defaultSettings }
@@ -41,6 +46,9 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
 }) {
   const [open, setOpen] = useState(false)
   const [settings, setSettings] = useState(readSettings)
+  const online = settings.engine === 'edge'
+  const player = useRef<ReturnType<typeof edgePlayer> | null>(null)
+  const [preparing, setPreparing] = useState('')
   const options = useRef(settings)
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
   const [status, setStatus] = useState<'idle' | 'starting' | 'speaking' | 'paused' | 'done' | 'error'>('idle')
@@ -75,6 +83,8 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
     document.addEventListener('visibilitychange', visibility)
     return () => {
       document.removeEventListener('visibilitychange', visibility)
+      player.current?.release()
+      player.current = null
       if (session.current) release(session.current)
       session.current = null
     }
@@ -88,6 +98,7 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
   }
 
   function updateSettings(next: typeof settings) {
+    player.current?.setRate(next.rate)
     options.current = next
     setSettings(next)
   }
@@ -182,15 +193,36 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
       setStatus('error')
       return
     }
-    const current = { chunks, offset: 0, index: 0, finishedCharacters: 0, paused: false }
     setProgress({ read: 0, total: chunks.reduce((total, chunk) => total + chapterCharacterCount(chunk), 0) })
-    session.current = current
     setError('')
     setStatus('starting')
+    if (online) {
+      player.current = edgePlayer(chunks, chapterTitle, bookName, settings.rate,
+        (text, signal) => edgeSpeechAudio(text, settings.edgeVoice, signal), {
+          preparing: setPreparing,
+          status: setStatus,
+          progress: ratio => setProgress(previous => ({ ...previous, read: Math.floor(previous.total * ratio) })),
+          error(message) { setError(message); setStatus('error') },
+          done() {
+            player.current?.release()
+            player.current = null
+            setProgress(previous => ({ ...previous, read: previous.total }))
+            setStatus('done')
+          },
+          stop,
+        })
+      void player.current.play()
+      return
+    }
+    const current = { chunks, offset: 0, index: 0, finishedCharacters: 0, paused: false }
+    session.current = current
     speak(current)
   }
 
   function stop() {
+    player.current?.release()
+    player.current = null
+    setPreparing('')
     const current = session.current
     session.current = null
     if (current) release(current)
@@ -200,6 +232,11 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
   }
 
   function togglePause() {
+    if (player.current) {
+      if (status === 'paused') void player.current.play()
+      else player.current.pause()
+      return
+    }
     const current = session.current
     if (!current || !synth) return
     current.paused = !current.paused
@@ -220,6 +257,12 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
   }
 
   function retry() {
+    if (player.current) {
+      setError('')
+      setStatus('starting')
+      void player.current.play()
+      return
+    }
     if (!session.current) return
     setError('')
     setStatus('starting')
@@ -238,9 +281,9 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
   const ratio = progress.total ? progress.read / progress.total : 0
   const percent = done ? 100 : Math.min(99, Math.floor(ratio * 100))
   const progressText = `${progress.read.toLocaleString('zh-CN')} / ${progress.total.toLocaleString('zh-CN')} 字 · ${percent}%`
-  const blocked = unavailable || (!synth ? '当前浏览器不支持语音朗读。' : '')
+  const blocked = unavailable || (!online && !synth ? '当前浏览器不支持语音朗读。' : '')
   const voiceMissing = settings.voiceURI && !voices.some((voice) => voice.voiceURI === settings.voiceURI)
-  const voiceReady = Boolean(selectVoice(voices, settings.voiceURI))
+  const voiceReady = online || Boolean(selectVoice(voices, settings.voiceURI))
   const rateText = `${settings.rate.toFixed(2)}×`
   return <>
     <div className="reader-speech-control">
@@ -257,7 +300,7 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
       onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation() }}
       onCancel={(event) => { event.preventDefault(); setOpen(false) }}>
       <header className="reader-page-guide-header">
-        <div><h2 id="reader-speech-title">朗读</h2><p role="status">{status === 'done' ? '本章已读完' : status === 'starting' ? '正在准备语音…' : active ? label : '从当前位置读到本章结束'}</p></div>
+        <div><h2 id="reader-speech-title">朗读</h2><p role="status">{status === 'done' ? '本章已读完' : status === 'starting' ? online ? preparing || '正在准备音频…' : '正在准备语音…' : active ? label : '从当前位置读到本章结束'}</p></div>
         <button className="reader-page-guide-close" type="button" aria-label="关闭朗读弹窗" onClick={() => setOpen(false)}><X size={18} aria-hidden="true" /></button>
       </header>
       <div className="reader-speech-fields">
@@ -265,6 +308,16 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
           <div><span id="reader-speech-progress-label">朗读进度</span><span className="reader-speech-value">{progressText}</span></div>
           <progress aria-labelledby="reader-speech-progress-label" aria-valuetext={progressText} max={progress.total} value={progress.read} />
         </div> : null}
+        <label className="reader-speech-voice" style={{ margin: '0 0 14px' }}>朗读引擎
+          <select value={settings.engine} disabled={active} onChange={event => {
+            stop()
+            updateSettings({ ...options.current, engine: event.currentTarget.value })
+            saveSettings()
+          }}>
+            <option value="system">系统朗读</option>
+            <option value="edge">Edge 在线语音</option>
+          </select>
+        </label>
         <label className="reader-speech-rate">
           <span>语速 <span className="reader-speech-value">{rateText}</span></span>
           <input type="range" min={0.75} max={2} step={0.05} value={settings.rate} aria-label="语速" aria-valuetext={`${settings.rate.toFixed(2)} 倍`}
@@ -273,24 +326,31 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
         </label>
         <div className="reader-speech-ticks" aria-hidden="true">{ticks.map((tick) => <span key={tick}>{tick.toFixed(2)}×</span>)}</div>
         <label className="reader-speech-voice">发音人
-          <select value={settings.voiceURI} onChange={(event) => {
+          {online ? <select value={settings.edgeVoice} disabled={active} onChange={event => {
+            stop()
+            updateSettings({ ...options.current, edgeVoice: event.currentTarget.value })
+            saveSettings()
+          }}>
+            {Object.entries(edgeVoices).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select> : <select value={settings.voiceURI} onChange={(event) => {
             updateSettings({ ...options.current, voiceURI: event.currentTarget.value })
             saveSettings()
           }}>
             <option value="">自动选择本机语音</option>
             {voiceMissing ? <option value={settings.voiceURI}>上次选择的发音人不可用</option> : null}
             {voices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} · {voice.lang}{voice.localService ? '' : ' · 联网'}</option>)}
-          </select>
+          </select>}
         </label>
+        {online ? <p className="muted small">正文将发送至微软生成音频。请等播放开始后再锁屏，字数进度为估算值。</p> : null}
         {blocked || error ? <p className="error" role="alert">{blocked || error}</p>
           : !voiceReady ? <p className="muted small" role="status">{voices.length ? '请选择可用的发音人。' : '当前没有可用的发音人。'}</p>
-            : active ? <p className="muted small">语速和发音人从下一段生效。</p> : null}
+            : active && !online ? <p className="muted small">语速和发音人从下一段生效。</p> : null}
       </div>
       <footer className="reader-page-guide-footer reader-speech-actions">
         {active ? <>
           <Button variant="secondary" type="button" onClick={stop}>结束朗读</Button>
           <Button type="button" disabled={status === 'starting'} onClick={togglePause}>{status === 'paused' ? '继续朗读' : '暂停朗读'}</Button>
-        </> : status === 'error' && session.current ? <>
+        </> : status === 'error' && (session.current || player.current) ? <>
           <Button variant="secondary" type="button" onClick={stop}>结束朗读</Button>
           <Button type="button" disabled={Boolean(blocked) || !voiceReady} onClick={retry}>重试朗读</Button>
         </> : <Button type="button" disabled={Boolean(blocked) || !voiceReady} onClick={start}>开始朗读</Button>}
