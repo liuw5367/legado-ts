@@ -1,3 +1,4 @@
+import { queueSpeech, speechControls } from '../lib/reader-speech-playback.ts'
 import { Volume2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { chapterCharacterCount } from '../lib/reader-interactions.ts'
@@ -25,11 +26,15 @@ type Playback = {
   index: number
   finishedCharacters: number
   paused: boolean
-  utterance?: SpeechSynthesisUtterance | undefined
+  queue?: ReturnType<typeof queueSpeech> | undefined
+  controls?: ReturnType<typeof speechControls> | undefined
+  offset: number
   timer?: number
 }
 
-export function ReaderSpeech({ texts, unavailable, getStart }: {
+export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTitle }: {
+  bookName: string
+  chapterTitle: string
   texts: readonly string[]
   unavailable: string
   getStart: () => ReaderAnchor | undefined
@@ -58,13 +63,20 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
     setProgress({ read: 0, total: 0 })
     setStatus('idle')
     setError('')
-    return () => {
+    function visibility() {
       const current = session.current
+      if (!current?.queue || current.paused || !synth) return
+      window.clearTimeout(current.timer)
+      if (document.hidden) return
+      if (synth.paused) synth.resume()
+      // 给冻结期间积压的结束事件留出处理时间。
+      armTimeout(current, synth.speaking || synth.pending ? 90_000 : 1500)
+    }
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      if (session.current) release(session.current)
       session.current = null
-      if (current?.utterance) {
-        window.clearTimeout(current.timer)
-        synth?.cancel()
-      }
     }
   }, [synth, texts, unavailable])
 
@@ -84,33 +96,33 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
     try { localStorage.setItem(settingsKey, JSON.stringify(options.current)) } catch { /* 浏览器禁用存储时仍可使用本次设置。 */ }
   }
 
-  function fail(current: Playback, message: string) {
+  function release(current: Playback) {
     window.clearTimeout(current.timer)
-    current.utterance = undefined
+    current.queue?.cancel()
+    current.queue = undefined
+    current.controls?.release()
+    current.controls = undefined
+  }
+
+  function fail(current: Playback, message: string) {
+    release(current)
     current.paused = false
-    synth?.cancel()
     setError(message)
     setStatus('error')
   }
 
-  function armTimeout(current: Playback, utterance: SpeechSynthesisUtterance, duration: number) {
+  function armTimeout(current: Playback, duration: number) {
     window.clearTimeout(current.timer)
+    if (document.hidden || current.paused) return
     current.timer = window.setTimeout(() => {
-      if (session.current === current && current.utterance === utterance && !current.paused) {
-        fail(current, '语音引擎没有响应，请重试或更换发音人。')
+      if (!document.hidden && !current.paused && session.current === current && current.queue) {
+        fail(current, '朗读中断，请重试以从上次位置继续。')
       }
     }, duration)
   }
 
   function speak(current: Playback) {
     if (!synth || session.current !== current || current.paused) return
-    const text = current.chunks[current.index]
-    if (text === undefined) {
-      session.current = null
-      setStatus('done')
-      return
-    }
-
     const { voiceURI, rate } = options.current
     const voice = selectVoice(synth.getVoices(), voiceURI)
     if (!voice) {
@@ -118,44 +130,48 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
       return
     }
 
-    const utterance = new SpeechSynthesisUtterance(text)
-    utterance.voice = voice
-    utterance.lang = voice.lang
-    utterance.rate = rate
-    current.utterance = utterance
-    // 停止、切章或重试后，旧语音引擎回调可能仍然抵达。
-    const isCurrent = () => session.current === current && current.utterance === utterance
-    utterance.onstart = () => {
-      if (!isCurrent() || current.paused) return
-      setStatus('speaking')
-      armTimeout(current, utterance, 90_000)
-    }
-    // 部分语音只上报片段结束。词边界可用时细化进度，重试期间保留已显示的进度。
-    utterance.onboundary = (event) => {
-      if (!isCurrent() || current.paused) return
-      const read = current.finishedCharacters + chapterCharacterCount(text.slice(0, event.charIndex))
-      setProgress((previous) => read > previous.read ? { ...previous, read } : previous)
-    }
-    utterance.onend = () => {
-      if (!isCurrent()) return
-      window.clearTimeout(current.timer)
-      current.utterance = undefined
-      current.finishedCharacters += chapterCharacterCount(text)
-      const read = current.finishedCharacters
-      setProgress((previous) => ({ ...previous, read }))
-      current.index++
-      speak(current)
-    }
-    utterance.onerror = (event) => {
-      if (!isCurrent()) return
-      const message = event.error === 'network' ? '联网语音连接失败，请重试或更换发音人。'
-        : event.error === 'voice-unavailable' || event.error === 'language-unavailable' ? '所选发音人不可用，请重新选择。'
-          : '朗读中断，请重试或更换发音人。'
-      fail(current, message)
-    }
-    armTimeout(current, utterance, 12_000)
-    if (synth.paused) synth.resume()
-    synth.speak(utterance)
+    current.controls ??= speechControls(chapterTitle, bookName, (paused) => {
+      if (session.current === current && current.queue && current.paused !== paused) togglePause()
+    }, stop)
+    current.queue = queueSpeech(synth, current.chunks, current.index, voice, rate, {
+      started() {
+        if (!current.paused) setStatus('speaking')
+        armTimeout(current, 90_000)
+      },
+      boundary(offset) {
+        if (current.paused) return
+        const text = current.chunks[current.index]!
+        if (offset >= text.length) return
+        current.offset = offset
+        const read = current.finishedCharacters + chapterCharacterCount(text.slice(0, offset))
+        setProgress((previous) => read > previous.read ? { ...previous, read } : previous)
+      },
+      finished() {
+        current.finishedCharacters += chapterCharacterCount(current.chunks[current.index++]!)
+        current.offset = 0
+        const read = current.finishedCharacters
+        setProgress((previous) => ({ ...previous, read }))
+        if (current.index === current.chunks.length) {
+          current.queue = undefined
+          release(current)
+          session.current = null
+          setStatus('done')
+        } else if (options.current.rate !== rate || options.current.voiceURI !== voiceURI) {
+          current.queue?.cancel()
+          current.queue = undefined
+          speak(current)
+        } else {
+          armTimeout(current, 12_000)
+        }
+      },
+      failed(error) {
+        fail(current, error === 'network' ? '联网语音连接失败，请重试或更换发音人。'
+          : error === 'voice-unavailable' || error === 'language-unavailable' ? '所选发音人不可用，请重新选择。'
+            : '朗读中断，请重试或更换发音人。')
+      },
+    })
+    armTimeout(current, 12_000)
+    current.queue.start()
   }
 
   function start() {
@@ -166,7 +182,7 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
       setStatus('error')
       return
     }
-    const current = { chunks, index: 0, finishedCharacters: 0, paused: false }
+    const current = { chunks, offset: 0, index: 0, finishedCharacters: 0, paused: false }
     setProgress({ read: 0, total: chunks.reduce((total, chunk) => total + chapterCharacterCount(chunk), 0) })
     session.current = current
     setError('')
@@ -177,8 +193,7 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
   function stop() {
     const current = session.current
     session.current = null
-    window.clearTimeout(current?.timer)
-    if (current?.utterance) synth?.cancel()
+    if (current) release(current)
     setProgress({ read: 0, total: 0 })
     setError('')
     setStatus('idle')
@@ -188,14 +203,15 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
     const current = session.current
     if (!current || !synth) return
     current.paused = !current.paused
+    current.controls?.state(current.paused ? 'paused' : 'playing')
     if (current.paused) {
       window.clearTimeout(current.timer)
       synth.pause()
       setStatus('paused')
     } else {
       setStatus('speaking')
-      if (current.utterance) {
-        armTimeout(current, current.utterance, 90_000)
+      if (current.queue) {
+        armTimeout(current, 90_000)
         synth.resume()
       } else {
         speak(current)
@@ -207,7 +223,13 @@ export function ReaderSpeech({ texts, unavailable, getStart }: {
     if (!session.current) return
     setError('')
     setStatus('starting')
-    speak(session.current)
+    const current = session.current
+    // 从最后一次上报的词边界重读，缺少边界事件时重读当前片段。
+    const text = current.chunks[current.index]!
+    current.finishedCharacters += chapterCharacterCount(text.slice(0, current.offset))
+    current.chunks[current.index] = text.slice(current.offset)
+    current.offset = 0
+    speak(current)
   }
 
   const active = status === 'starting' || status === 'speaking' || status === 'paused'
