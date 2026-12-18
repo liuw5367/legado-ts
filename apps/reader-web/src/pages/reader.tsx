@@ -810,7 +810,7 @@ export function ReaderPage() {
         }
       }}>
       {bodyFailed ? <div className="loading-state reader-body-error">
-        <p className="error" role="alert">{error}</p>
+        <DismissibleMessage className="error" role="alert" dismissible={false}>{error.startsWith('正文加载失败') ? null : '正文加载失败：'}{error}</DismissibleMessage>
         <div className="loading-state-action">
           <Button variant="secondary" size="sm" type="button" onClick={retryContent}>重试</Button>
           {address === undefined
@@ -947,7 +947,7 @@ export function ReaderEntryPage() {
     return () => { active = false; controller.abort() }
   }, [bookId, navigate, requestedEditionKey, cache, location.state, retryNonce])
 
-  if (error.length > 0) return <section className="reader-error loading-state loading-state-viewport"><p className="error" role="alert">{error}</p><div className="loading-state-action"><PageBackButton appearance="button" /><Button variant="secondary" size="sm" type="button" onClick={() => setRetryNonce((value) => value + 1)}>重试</Button></div></section>
+  if (error.length > 0) return <section className="reader-error loading-state loading-state-viewport"><DismissibleMessage className="error" role="alert" dismissible={false}>{error.startsWith('无法打开阅读') ? null : '无法打开阅读：'}{error}</DismissibleMessage><div className="loading-state-action"><PageBackButton appearance="button" /><Button variant="secondary" size="sm" type="button" onClick={() => setRetryNonce((value) => value + 1)}>重试</Button></div></section>
   return <LoadingState message="正在打开阅读…" variant="viewport" action={<PageBackButton appearance="button" />} />
 }
 

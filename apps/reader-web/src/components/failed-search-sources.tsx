@@ -1,3 +1,4 @@
+import { DismissibleMessage } from './dismissible-message.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { apiFetch, type ApiSearchSourceState } from '../lib/api.ts'
@@ -35,7 +36,7 @@ export function FailedSearchSources({ sources, onDisabled }: { sources: ApiSearc
   }
   return <details className="failed-search-sources" onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary><span>本次搜索失败的书源（{sources.length}）</span><ChevronDown aria-hidden="true" /></summary>
-    {error ? <div className="failed-source-error" role="alert"><p>{error}</p><Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>刷新书源信息</Button></div> : null}
+    {error ? <div className="failed-source-error"><DismissibleMessage className="error" role="alert">{error}</DismissibleMessage><Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>刷新书源信息</Button></div> : null}
     <div className="failed-source-list">{sources.map((state) => {
       const source = byId.get(state.sourceId)
       const duration = state.startedAt && state.completedAt ? Date.parse(state.completedAt) - Date.parse(state.startedAt) : NaN

@@ -1,3 +1,4 @@
+import { DismissibleMessage } from './dismissible-message.tsx'
 import { edgeVoices } from '../../shared/edge-speech.ts'
 import { edgeSpeechAudio } from '../lib/api.ts'
 import { edgePlayer } from '../lib/edge-player.ts'
@@ -342,7 +343,7 @@ export function ReaderSpeech({ texts, unavailable, getStart, bookName, chapterTi
           </select>}
         </label>
         {online ? <p className="muted small">正文将发送至微软，字数进度为估算值。{active ? preparing ? `${status === 'starting' ? '' : preparing + '。'}请保持前台，避免锁屏后中断。` : '剩余音频已接入播放，可尝试锁屏。' : '首段生成后即开始播放。'}</p> : null}
-        {blocked || error ? <p className="error" role="alert">{blocked || error}</p>
+        {blocked || error ? <DismissibleMessage className="error" role="alert" dismissible={false}>{blocked || error}</DismissibleMessage>
           : !voiceReady ? <p className="muted small" role="status">{voices.length ? '请选择可用的发音人。' : '当前没有可用的发音人。'}</p>
             : active && !online ? <p className="muted small">语速和发音人从下一段生效。</p> : null}
       </div>

@@ -415,7 +415,7 @@ export function BookSourcesPage() {
     <Sheet open={pendingSwitch !== null} onOpenChange={(open) => { if (!open && opening === null) setPendingSwitch(null) }} title="确认切换书源">
       {pendingSwitch && <div className="source-switch-confirm">
         {pendingSwitch.target && <p>将切换到“{pendingSwitch.target.title}”。{pendingSwitch.match === 'title' ? `已按“${pendingSwitch.currentTitle}”匹配。` : pendingSwitch.match === 'ambiguous' ? '找到多个同名章节，建议按章节序号核对。' : pendingSwitch.match === 'index' ? '没有找到同名章节，建议按章节序号定位。' : '已手动选择章节。'}</p>}
-        {switchError && <p className="error" role="alert">{switchError}</p>}
+        {switchError && <DismissibleMessage className="error" role="alert" dismissible={false}>{switchError}</DismissibleMessage>}
         {choosingChapter ? <>
           <Input aria-label="筛选目标章节" placeholder="筛选目标章节" value={chapterFilter} disabled={opening !== null} onChange={(event) => setChapterFilter(event.target.value)} />
           <div className="reader-toc-list">
