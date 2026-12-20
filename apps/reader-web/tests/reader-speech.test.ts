@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { queueSpeech, speechControls } from '../src/lib/reader-speech-playback.ts'
+import { systemSpeech, speechControls } from '../src/lib/reader-speech-playback.ts'
 import { readerSpeechChunks } from '../src/lib/reader-speech.ts'
 
 test('starts at the visible character and reads through the end of the chapter', () => {
@@ -17,7 +17,7 @@ test('limits unpunctuated chunks without breaking supplementary characters', () 
   assert.deepEqual(readerSpeechChunks(['', '   '], { paragraphIndex: 0, offset: 0 }), [])
 })
 
-test('queues the entire remainder before callbacks and ignores canceled events', (t) => {
+test('speaks the entire remainder in one utterance and ignores canceled events', (t) => {
   const pending: SpeechSynthesisUtterance[] = []
   class Utterance {
     text: string
@@ -27,23 +27,23 @@ test('queues the entire remainder before callbacks and ignores canceled events',
   t.after(() => { Reflect.deleteProperty(globalThis, 'SpeechSynthesisUtterance') })
   const synth = {
     speak(item: SpeechSynthesisUtterance) { pending.push(item) },
-    cancel() { pending[1]!.onerror?.({ error: 'canceled' } as SpeechSynthesisErrorEvent) },
+    cancel() { pending[0]!.onerror?.({ error: 'canceled' } as SpeechSynthesisErrorEvent) },
   } as SpeechSynthesis
   const log: string[] = []
-  const queue = queueSpeech(synth, ['前文', '甲', '乙', '丙'], 1, { lang: 'zh' } as SpeechSynthesisVoice, 1.25, {
+  const queue = systemSpeech(synth, '甲。乙。\n丙', { lang: 'zh' } as SpeechSynthesisVoice, 1.25, {
     started: () => log.push('start'), boundary: () => log.push('boundary'),
     finished: () => log.push('end'), failed: () => log.push('error'),
   })
   queue.start()
-  assert.deepEqual(pending.map(item => item.text), ['甲', '乙', '丙'])
+  assert.deepEqual(pending.map(item => item.text), ['甲。乙。\n丙'])
   const event = {} as SpeechSynthesisEvent
   pending[0]!.onstart?.(event)
   pending[0]!.onend?.(event)
   pending[0]!.onend?.(event)
-  pending[1]!.onstart?.(event)
+  pending[0]!.onstart?.(event)
   queue.cancel()
-  pending[1]!.onend?.(event)
-  assert.deepEqual(log, ['start', 'end', 'start'])
+  pending[0]!.onend?.(event)
+  assert.deepEqual(log, ['start', 'end'])
 })
 
 test('requests playback and releases media handlers and the prior audio mode', (t) => {

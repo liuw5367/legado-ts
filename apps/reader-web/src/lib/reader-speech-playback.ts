@@ -30,15 +30,15 @@ export function speechControls(title: string, artist: string, pause: (paused: bo
   }
 }
 
-// 一次提交剩余正文，后台切段无需等待页面再次调用 speak。
-export function queueSpeech(synth: SpeechSynthesis, chunks: string[], first: number, voice: SpeechSynthesisVoice, rate: number,
+// 系统引擎直接朗读剩余全文，保留段落换行。
+export function systemSpeech(synth: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice, rate: number,
   events: {
     started: () => void
     boundary: (offset: number) => void
     finished: () => void
     failed: (error: string) => void
   }) {
-  let index = first
+  const utterance = new SpeechSynthesisUtterance(text)
   let active = true
   function cancel() {
     active = false
@@ -46,21 +46,18 @@ export function queueSpeech(synth: SpeechSynthesis, chunks: string[], first: num
   }
   function start() {
     if (synth.paused) synth.resume()
-    for (let i = first; active && i < chunks.length; i++) {
-      const utterance = new SpeechSynthesisUtterance(chunks[i])
-      utterance.voice = voice
-      utterance.lang = voice.lang
-      utterance.rate = rate
-      utterance.onstart = () => { if (active && i === index) events.started() }
-      utterance.onboundary = (event) => { if (active && i === index) events.boundary(event.charIndex) }
-      utterance.onend = () => {
-        if (!active || i !== index) return
-        index++
-        events.finished()
-      }
-      utterance.onerror = (event) => { if (active && i >= index) events.failed(event.error) }
-      synth.speak(utterance)
+    utterance.voice = voice
+    utterance.lang = voice.lang
+    utterance.rate = rate
+    utterance.onstart = () => { if (active) events.started() }
+    utterance.onboundary = (event) => { if (active) events.boundary(event.charIndex) }
+    utterance.onend = () => {
+      if (!active) return
+      active = false
+      events.finished()
     }
+    utterance.onerror = (event) => { if (active) events.failed(event.error) }
+    synth.speak(utterance)
   }
   return { start, cancel }
 }
